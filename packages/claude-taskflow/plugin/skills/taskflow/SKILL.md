@@ -3,8 +3,6 @@ name: taskflow
 description: Orchestrate multi-phase subagent workflows with Taskflow. Use whenever a request spans a whole project or many items — deeply exploring / 探索 / auditing / 审计 / analyzing a codebase, reviewing or migrating many files or modules in parallel, cross-checked/adversarial review, codebase-wide research, or any repeatable orchestration you want to save and rerun. Prefer this over ad-hoc parallel work when the task has multiple phases (discover → work → review → report) or dynamic fan-out over a discovered list. Drives the taskflow_* MCP tools.
 ---
 
-<!-- GENERATED FILE — do not edit. Source: skills-src/taskflow/entry.claude.md + core.md (npm run build:skills) -->
-
 # Taskflow (Claude Code)
 
 **Host binding (Claude Code):** everything below is driven through the
@@ -769,6 +767,7 @@ Built-in agents: `executor`, `executor-code` (complex, multi-file),
 `recover`, `visual-explorer`. **Do not invent agent names** — omit `agent` to
 use the default. Use cheap agents (`scout`) for discovery and strong agents
 (`critic`, `final-arbiter`) for gates/judging.
+
 
 ## Operating a run (lifecycle & inspection)
 

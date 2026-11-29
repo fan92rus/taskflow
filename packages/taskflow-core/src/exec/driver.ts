@@ -59,6 +59,8 @@ export interface EventKernelDeps {
 	verifiers?: TaskflowVerifier[];
 	_stack?: string[];
 	_dynamic?: boolean;
+	/** Internal: trusted dynamic execution allows author-controlled script/cwd capabilities. */
+	_trustedDynamic?: boolean;
 }
 
 export interface EventKernelResult {
@@ -213,12 +215,18 @@ export async function runEventKernel(state: RunState, deps: EventKernelDeps): Pr
 		args: Record<string, unknown>;
 		stack: string[];
 		dynamic?: boolean;
+		trustedDynamic?: boolean;
 		flowSourceFile?: string;
 		flowSourceDirIdentity?: DirectoryIdentity;
 	}): Promise<NestedFlowResult> => {
 		const nestedArgs = resolveArgs(opts.def, opts.args);
 		const dynamic = deps._dynamic === true || opts.dynamic === true;
-		const validation = validateTaskflow(opts.def, { args: nestedArgs, cwd: deps.cwd, dynamic });
+		const validation = validateTaskflow(opts.def, {
+			args: nestedArgs,
+			cwd: deps.cwd,
+			dynamic,
+			trustedDynamic: opts.trustedDynamic === true || deps._trustedDynamic === true,
+		});
 		if (!validation.ok) {
 			return {
 				finalOutput: `Nested flow invocation is invalid: ${validation.errors.join("; ")}`,
@@ -308,6 +316,7 @@ export async function runEventKernel(state: RunState, deps: EventKernelDeps): Pr
 		const child = await runEventKernel(childState, {
 			...deps,
 			_dynamic: dynamic ? true : undefined,
+			_trustedDynamic: opts.trustedDynamic === true || deps._trustedDynamic === true ? true : undefined,
 			// A trace file belongs to exactly one runId. Nested flow events are
 			// intentionally isolated; the parent flow phase is marked unreplayable
 			// by the imperative path rather than polluting the parent's event log.

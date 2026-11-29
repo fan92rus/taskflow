@@ -752,8 +752,13 @@ export async function executeFlowBody(phase: Phase, ctx: StepContext): Promise<B
 		if (wrapped.phases.length === 0) {
 			return { midEvents: [], output: "", status: "done", usage: emptyUsage() };
 		}
-		// Dynamic hardening: LLM-authored defs are untrusted (script RCE, cwd escape, caps).
-		const v = validateTaskflow(wrapped, { dynamic: true, cwd: ctx.deps.cwd });
+		// Dynamic hardening: generated defs keep breadth caps; `defTrusted` is the
+		// author opt-in that relaxes the script/cwd capability bans.
+		const v = validateTaskflow(wrapped, {
+			dynamic: true,
+			trustedDynamic: phase.defTrusted === true,
+			cwd: ctx.deps.cwd,
+		});
 		if (!v.ok) {
 			return { midEvents: [], output: "", status: "done", usage: emptyUsage() };
 		}
@@ -846,6 +851,7 @@ export async function executeFlowBody(phase: Phase, ctx: StepContext): Promise<B
 				args,
 				stack: [...nextStack, `repeat:${ctx.state.flowName}:${phase.id}`],
 				dynamic: hasDef,
+				trustedDynamic: phase.defTrusted === true,
 				flowSourceFile: subFlowSourceFile,
 				flowSourceDirIdentity: subFlowSourceDirIdentity,
 			});
@@ -899,6 +905,7 @@ export async function executeFlowBody(phase: Phase, ctx: StepContext): Promise<B
 		args: provided,
 		stack: nextStack,
 		dynamic: hasDef,
+		trustedDynamic: phase.defTrusted === true,
 		flowSourceFile: subFlowSourceFile,
 		flowSourceDirIdentity: subFlowSourceDirIdentity,
 	});

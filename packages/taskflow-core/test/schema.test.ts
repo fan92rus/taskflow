@@ -677,4 +677,8 @@ test("validateTaskflow: script phase in a DYNAMIC (LLM-authored) flow is rejecte
 	// The same flow is accepted when author-written (non-dynamic).
 	const allowed = validateTaskflow(dyn);
 	assert.equal(allowed.ok, true, `author-written script should be allowed: ${allowed.errors.join("; ")}`);
+
+	// Trusted dynamic defs keep breadth caps but allow author-controlled scripts.
+	const trusted = validateTaskflow(dyn, { dynamic: true, trustedDynamic: true, cwd: "/tmp/run" });
+	assert.equal(trusted.ok, true, `trusted dynamic script should be allowed: ${trusted.errors.join("; ")}`);
 });

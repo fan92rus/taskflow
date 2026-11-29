@@ -330,6 +330,14 @@ const PhaseSchema = Type.Object(
 					"[flow|expand] Inline sub-flow / fragment definition, resolved at runtime. Mutually exclusive with 'use' on flow. A string is interpolated (e.g. '{steps.plan.json}') then JSON-parsed; an object is used directly. The result must be a Taskflow ({name,phases}) or a bare phases array / {phases:[...]} (auto-wrapped). Validated + verified before execution; on any failure the phase fails-open (defError) without aborting the run.",
 			}),
 		),
+		/** [flow|expand] Author assertion that `def` comes from trusted, author-controlled
+		 *  code (a script phase or saved generator), not from an LLM. Keeps dynamic
+		 *  breadth caps but allows script phases and explicit cwd in the generated def.
+		 *  Never set this on a def produced by a model. */
+		defTrusted: Type.Optional(Type.Boolean({
+			description: "[flow|expand] Trust the source of `def` (author-controlled script, not LLM output).",
+			default: false,
+		})),
 		/** [expand] nested (default) = isolated sub-flow; graft = run fragment then promote phase states onto the parent under prefixed ids. */
 		expandMode: Type.Optional(
 			StringEnum(["nested", "graft"] as const, {
@@ -928,11 +936,14 @@ export interface ValidationOptions {
 	cwd?: string;
 	/** Override the flow's own `strictInterpolation` flag for this validation call. */
 	strict?: boolean;
-	/** When true, this flow is a runtime-generated (`flow { def }`) sub-flow whose
-	 *  content is LLM-authored / untrusted. Enables hardening checks: breadth caps
-	 *  (phase count, map items, concurrency) and denial of cwd/context/script
+	/** When true, this flow is a runtime-generated (`flow { def }`) sub-flow.
+	 *  Enables hardening checks: breadth caps (phase count, map items, concurrency)
+	 *  and, unless `trustedDynamic` is also true, denial of cwd/context/script
 	 *  resource capabilities until a FileBroker/sandbox exists. */
 	dynamic?: boolean;
+	/** When true alongside `dynamic`, keep breadth caps but allow script phases,
+	 *  context pre-reads and explicit cwd in an author-controlled generated def. */
+	trustedDynamic?: boolean;
 	/** Optional saved-flow loader used to resolve `flow{use}` children during
 	 *  effect label-flow validation. When provided, resolved children are checked
 	 *  with their real effects; children the loader cannot resolve degrade to
@@ -1153,6 +1164,12 @@ export function validateTaskflow(def: unknown, opts: ValidationOptions = {}): Va
 		}
 		for (const p of flow.phases) {
 			if (!p || typeof p !== "object") continue;
+			// Per-phase concurrency override is capped for every generated def,
+			// including author-controlled trusted defs.
+			if (typeof p.concurrency === "number" && p.concurrency > MAX_DYNAMIC_CONCURRENCY) {
+				errors.push(`Dynamic sub-flow phase '${p.id}': concurrency too high (${p.concurrency}, max ${MAX_DYNAMIC_CONCURRENCY})`);
+			}
+			if (opts.trustedDynamic) continue;
 			if (Array.isArray(p.context) && p.context.length > 0) {
 				errors.push(`Dynamic sub-flow phase '${p.id}': context file pre-reads are not allowed in generated flows`);
 			}
@@ -1160,7 +1177,7 @@ export function validateTaskflow(def: unknown, opts: ValidationOptions = {}): Va
 			// arbitrary command — a strictly larger capability than the reserved
 			// cwd keywords blocked below — so an LLM-authored plan (flow{def} /
 			// ctx_spawn) that emits a script phase is rejected. Only author-written
-			// flows may use `script`.
+			// flows may use `script`; defTrusted marks an author-controlled source.
 			if (p.type === "script") {
 				errors.push(`Dynamic sub-flow phase '${p.id}': 'script' phases (shell execution) are not allowed in generated flows`);
 			}
@@ -1185,13 +1202,9 @@ export function validateTaskflow(def: unknown, opts: ValidationOptions = {}): Va
 					}
 				}
 			}
-			// Per-phase concurrency override is also capped.
-			if (typeof p.concurrency === "number" && p.concurrency > MAX_DYNAMIC_CONCURRENCY) {
-				errors.push(`Dynamic sub-flow phase '${p.id}': concurrency too high (${p.concurrency}, max ${MAX_DYNAMIC_CONCURRENCY})`);
-			}
-			// W1a/FileBroker is not available yet, so a generated phase may not
-			// choose any cwd. Lexical containment is insufficient because symlinks
-			// and time-of-check/time-of-use races can cross the invocation boundary.
+			// W1a/FileBroker is not available yet, so an untrusted generated phase
+			// may not choose any cwd. Lexical containment is insufficient because
+			// symlinks and time-of-check/time-of-use races can cross the boundary.
 			if (typeof p.cwd === "string") {
 				errors.push(`Dynamic sub-flow phase '${p.id}': cwd selection is not allowed in generated flows`);
 			}

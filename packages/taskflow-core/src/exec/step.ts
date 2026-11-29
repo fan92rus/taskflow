@@ -97,6 +97,7 @@ export interface StepDeps {
 		args: Record<string, unknown>;
 		stack: string[];
 		dynamic?: boolean;
+		trustedDynamic?: boolean;
 		flowSourceFile?: string;
 		flowSourceDirIdentity?: DirectoryIdentity;
 	}) => Promise<NestedFlowResult>;

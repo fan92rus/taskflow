@@ -163,6 +163,9 @@ export interface RuntimeDeps {
 	/** Internal: execution originated from an LLM-authored flow{def}/ctx_spawn.
 	 * Resource-bearing fields remain denied through every nested frame. */
 	_dynamic?: boolean;
+	/** Internal: dynamic execution descended from an author-controlled defTrusted phase.
+	 * Keeps breadth caps but permits script/cwd capabilities in nested frames. */
+	_trustedDynamic?: boolean;
 	/** Internal: canonical directory capability inherited from a cwd-bridge
 	 * phase. Nested phases may stay inside or narrow it, never escape it. */
 	_cwdBoundary?: string;
@@ -1366,7 +1369,7 @@ async function executePhaseImpl(
 		}
 		innerOpts = { ...innerOpts, whenPrechecked: true, whenReadRefs };
 	}
-	if (deps._dynamic === true && ((phase.context?.length ?? 0) > 0 || phase.cwd !== undefined)) {
+	if (deps._dynamic === true && deps._trustedDynamic !== true && ((phase.context?.length ?? 0) > 0 || phase.cwd !== undefined)) {
 		return stamp({
 			id: phase.id,
 			status: "failed",
@@ -3081,10 +3084,14 @@ async function executePhaseInner(
 					wrapped = prefixGraftFragment(wrapped, phase.id);
 				}
 			}
-			// Validate with `dynamic` hardening (breadth caps + cwd containment) since
-			// this content is LLM-authored / untrusted. cwd anchors containment checks.
+			// Validate with dynamic breadth caps. `defTrusted` is an author opt-in
+			// that relaxes capability bans while keeping the caps.
 			const dynCwd = effCwd;
-			const v = validateTaskflow(wrapped, { dynamic: true, cwd: dynCwd });
+			const v = validateTaskflow(wrapped, {
+				dynamic: true,
+				trustedDynamic: phase.defTrusted === true,
+				cwd: dynCwd,
+			});
 			if (!v.ok) {
 				return defFailOpen(`inline def failed validation: ${v.errors.join("; ")}`);
 			}
@@ -3137,7 +3144,12 @@ async function executePhaseInner(
 		}
 		const subArgs = resolveArgs(subDef, provided);
 		if (deps._dynamic === true) {
-			const dynamicChild = validateTaskflow(subDef, { dynamic: true, cwd: effCwd, args: subArgs });
+			const dynamicChild = validateTaskflow(subDef, {
+				dynamic: true,
+				trustedDynamic: phase.defTrusted === true || deps._trustedDynamic === true,
+				cwd: effCwd,
+				args: subArgs,
+			});
 			if (!dynamicChild.ok) {
 				return failPhase(phase.id, `dynamic nested flow '${subDef.name}' is invalid: ${dynamicChild.errors.join("; ")}`);
 			}
@@ -3224,6 +3236,7 @@ async function executePhaseInner(
 			cwd: effCwd,
 			_cacheCwdIdentity: phase.cwd !== undefined || deps._cacheCwdIdentity !== undefined ? effCwd : undefined,
 			_dynamic: hasDef || deps._dynamic === true ? true : undefined,
+			_trustedDynamic: phase.defTrusted === true || deps._trustedDynamic === true ? true : undefined,
 			// The flow-phase handler already ran the plugin-verifier preflight on
 			// this child (inline-def via verifyTaskflow at the def branch, saved-use
 			// via pluginVerifierErrors just above); don't re-run it on re-entry.
@@ -4508,6 +4521,7 @@ async function executeRepeatedFlowPhase(
 			trace: undefined,
 			persist: undefined,
 			_dynamic: deps._dynamic,
+			_trustedDynamic: deps._trustedDynamic,
 			_cwdOverride: undefined,
 			_stack: [...(deps._stack ?? []), `repeat:${state.flowName}:${phase.id}`],
 			_ctxDir: deps._ctxDir,
@@ -4599,7 +4613,12 @@ export async function executeTaskflow(state: RunState, deps: RuntimeDeps): Promi
 		return failBeforeExecution(`Taskflow '${def.name}' invocation is invalid: ${invocationErrors.join("; ")}`);
 	}
 	if (deps._dynamic === true) {
-		const dynamicValidation = validateTaskflow(def, { dynamic: true, cwd: deps.cwd, args: state.args });
+		const dynamicValidation = validateTaskflow(def, {
+			dynamic: true,
+			trustedDynamic: deps._trustedDynamic === true,
+			cwd: deps.cwd,
+			args: state.args,
+		});
 		if (!dynamicValidation.ok) {
 			return failBeforeExecution(`Dynamic taskflow '${def.name}' is invalid: ${dynamicValidation.errors.join("; ")}`);
 		}
@@ -4753,6 +4772,7 @@ export async function executeTaskflow(state: RunState, deps: RuntimeDeps): Promi
 				loadSavedFlow: deps.loadSavedFlow,
 				_stack: deps._stack,
 				_dynamic: deps._dynamic,
+				_trustedDynamic: deps._trustedDynamic,
 			});
 			await maybeDispatchTerminalHooks(kernelResult.state, deps.cwd, def);
 			return kernelResult;

@@ -55,6 +55,12 @@ to emit these so a retry isn't wasted):
 - Breadth caps: ≤100 phases, concurrency ≤16 (flow and per-phase).
 - Depth: inline nesting capped at 5 (shared with `ctx_spawn` subflows).
 
+**Trusted authored defs.** A `flow` (or `expand`) phase may set
+`defTrusted: true` to mark its generated def as author-controlled. Trusted
+defs keep dynamic breadth caps but may use `script` phases, context pre-reads
+and explicit `cwd`. Defs without this flag keep the usual untrusted
+restrictions and fail-open as below.
+
 **Fail-open semantics:** if the `def` doesn't parse, has the wrong shape, or
 fails validation, the phase completes with `status: "done"` and a `defError`
 diagnostic field; downstream phases receive empty output and the run continues.

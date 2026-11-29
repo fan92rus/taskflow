@@ -2,6 +2,9 @@
  * P0/P1 hardening: budget, deps/when, recursion, dynamic def, feature fall-back.
  */
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { test } from "node:test";
 import type { AgentConfig } from "../src/agents.ts";
 import type { RunResult } from "../src/runner-core.ts";
@@ -285,6 +288,43 @@ test("dynamic flow def with script fails open (done empty) not ACE", async () =>
 	// dynamic validation rejects script in generated def → fail-open empty done
 	assert.equal(res.state.phases.f.status, "done");
 	assert.equal(res.state.phases.f.output ?? "", "");
+});
+
+test("trusted dynamic flow def may run author-controlled script", async () => {
+	const def: Taskflow = {
+		name: "parent",
+		phases: [
+			{
+				id: "f",
+				type: "flow",
+				defTrusted: true,
+				def: {
+					name: "trusted-child",
+					phases: [
+						{
+							id: "s",
+							type: "script",
+							run: ["node", "-e", "console.log('TRUSTED_SCRIPT_OK')"],
+							final: true,
+						},
+					],
+				},
+				final: true,
+			},
+		],
+	};
+	const controlDir = fs.mkdtempSync(path.join(os.tmpdir(), "tf-trusted-def-"));
+	const res = await executeTaskflow(mk(def), {
+		cwd: process.cwd(),
+		agents: AGENTS,
+		runTask: paidRunner(0.01),
+		persist: () => {},
+		eventKernel: true,
+		workspaceControlDirectory: controlDir,
+	});
+	fs.rmSync(controlDir, { recursive: true, force: true });
+	assert.equal(res.state.phases.f.status, "done");
+	assert.match(res.state.phases.f.output ?? "", /TRUSTED_SCRIPT_OK/);
 });
 
 test("parent admission recursively routes inline race child to imperative runtime", async () => {

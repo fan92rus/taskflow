@@ -147,6 +147,7 @@ Prefer a `script` phase whenever the check is a command — exact, free, fast.
 Use for: anything expensive or destructive where a human should see the plan
 before the spend. The approval's **Edit** option injects mid-run guidance.
 
+
 ```jsonc
 {
   "name": "guarded-migration",
