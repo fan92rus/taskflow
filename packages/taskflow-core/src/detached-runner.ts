@@ -24,6 +24,7 @@ import {
 	traceFilePath,
 	DEFAULT_KEPT_RUNS,
 	DEFAULT_RUN_AGE_DAYS,
+	type RunState,
 } from "./store.ts";
 import {
 	clearDetachedCancelRequest,
@@ -264,12 +265,35 @@ try {
 	process.once("SIGINT", abortForSignal);
 	process.once("SIGHUP", abortForSignal);
 	process.env[DETACHED_CONTROL_SIGNAL_READY_ENV] = "1";
+	// `persist` is called at phase checkpoints; `onProgress` also fires when a
+	// phase enters `running` and during long-running phases. Mirroring it to the
+	// run file makes a detached run observable while it is still in flight (the
+	// host TUI polls this file). Throttle the high-frequency channel so token
+	// streams cannot turn into a write per frame; checkpoints and the final save
+	// are always written immediately.
+	let lastProgressPersist = 0;
+	let lastProgressKey = "";
+	const persistProgress = (s: RunState): void => {
+		const now = Date.now();
+		const key = JSON.stringify(Object.values(s.phases).map((p) => [
+			p.id, p.status, p.usage?.input ?? 0, p.usage?.output ?? 0,
+		]));
+		// Throttle only repeated snapshots of the SAME state. A status change
+		// (especially the very first `running` marker) must reach disk at once —
+		// it is what lets a polling host render live progress.
+		if (key === lastProgressKey && now - lastProgressPersist < 200) return;
+		lastProgressKey = key;
+		lastProgressPersist = now;
+		try { saveRun(s, cleanupConfig); } catch { /* observability must not break the run */ }
+	};
+
 	const deps: RuntimeDeps = {
 		cwd: ctx.cwd,
 		cwdBridgeMode: cwdBridgeModeFromEnv(),
 		agents,
 		globalThinking: ctx.globalThinking ?? settings.globalThinking,
 		persist: (s) => saveRun(s, cleanupConfig),
+		onProgress: persistProgress,
 		runTask: injectedRunner?.runTask,
 		usageAccounting: injectedRunner?.usageAccounting,
 		signal: abortController.signal,

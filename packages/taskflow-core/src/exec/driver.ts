@@ -411,6 +411,23 @@ export async function runEventKernel(state: RunState, deps: EventKernelDeps): Pr
 		const runnable = plans.filter((p) => !p.skipReason);
 		if (runnable.length === 0) continue;
 
+		// Publish the layer's `running` state BEFORE execution. The atomic commit
+		// below replaces these placeholders with outcomes, but hosts polling a
+		// detached run file need the live phase (and its startedAt) while work is
+		// still in flight. Observability callbacks are fail-open as elsewhere.
+		for (const { phase } of runnable) {
+			const prior = state.phases[phase.id];
+			state.phases[phase.id] = {
+				id: phase.id,
+				status: "running",
+				startedAt: Date.now(),
+				...(prior?.model ? { model: prior.model } : {}),
+				...(prior?.attempts ? { attempts: prior.attempts } : {}),
+			};
+		}
+		try { deps.persist?.(state); } catch { /* fail-open */ }
+		try { deps.onProgress?.(state); } catch { /* fail-open */ }
+
 		interface PhaseOutcome {
 			phase: Phase;
 			result: Awaited<ReturnType<typeof stepPhase>>;

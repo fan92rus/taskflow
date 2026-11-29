@@ -29,6 +29,7 @@ import {
 import { Type, type TObject } from "typebox";
 import { type AgentScope, discoverAgents, readSubagentSettings, shouldSyncBuiltinAgentsToProject, syncBuiltinAgentsToProject } from "taskflow-core";
 import { renderRunResult, summarizeRun } from "./render.ts";
+import { createDetachedRunView, DETACHED_RUN_RESULT_TYPE } from "./detached-view.ts";
 import { createPiSubagentRunner, PI_TASKFLOW_PI_ENTRY_ENV, resolveParentPiCliEntry, runnerModulePath } from "./runner.ts";
 import { cleanupRunSessions } from "./session-cleanup.ts";
 import { RunHistoryComponent, type RunHistoryResult } from "./runs-view.ts";
@@ -644,6 +645,11 @@ export default function (pi: ExtensionAPI) {
 		return;
 	}
 	const webCommand = createWebCommand();
+	// Test hosts (and older Pi builds) may expose only a subset of ExtensionAPI.
+	if (typeof pi.registerMessageRenderer === "function") {
+		pi.registerMessageRenderer<any>(DETACHED_RUN_RESULT_TYPE, (message, _options, theme) =>
+			renderRunResult(message.details?.state, message.details?.finalOutput ?? "", theme, false));
+	}
 	pi.on("session_shutdown", async () => { await webCommand.close(); });
 
 	// ---- Register per-saved-flow shortcut commands on session start ----
@@ -1593,6 +1599,10 @@ export default function (pi: ExtensionAPI) {
 						maxAgeDays: detachedSettings.taskflow.maxRunAgeDays,
 					});
 					writeFileSync(startFile, "start\n", { encoding: "utf-8", flag: "wx", mode: 0o600 });
+
+					// Like detached subagents, keep a live TUI surface for this background
+					// run and post one rendered result when it terminates.
+					createDetachedRunView({ pi, ui: ctx.ui, cwd: ctx.cwd, runId: state.runId }).start();
 
 					return {
 						content: [{ type: "text", text: `Taskflow '${def.name}' started in background (pid: ${child.pid}). Run id: ${state.runId}` }],

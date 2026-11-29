@@ -1,0 +1,164 @@
+/**
+ * Unit tests for the detached-run TUI view. The reference pattern comes from
+ * pi-autoresearch's TUI tests: render with an identity theme and assert the
+ * observable lines/messages without a real terminal.
+ */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { emptyUsage, type RunState, type Taskflow } from "taskflow-core";
+import { createDetachedRunView, DETACHED_RUN_RESULT_TYPE } from "../src/detached-view.ts";
+
+const def: Taskflow = {
+	name: "detach-view",
+	phases: [
+		{ id: "prepare", type: "script", run: "true" },
+		{ id: "work", type: "script", run: "true", final: true },
+	],
+};
+
+function state(status: RunState["status"], phases: Record<string, string>, finalOutput = ""): RunState {
+	return {
+		runId: "view-run",
+		flowName: def.name,
+		def,
+		args: {},
+		status,
+		phases: Object.fromEntries(Object.entries(phases).map(([id, st]) => [id, {
+			id, status: st, usage: emptyUsage(), startedAt: 1, endedAt: st === "running" ? undefined : 2,
+		}])),
+		createdAt: 1,
+		updatedAt: 1,
+		cwd: ".",
+		finalOutput,
+	} as RunState;
+}
+
+function harness(initial: RunState | null, sequence: (RunState | null)[] = []) {
+	const widgets: Array<{ key: string; content: unknown }> = [];
+	const messages: any[] = [];
+	const queue = [...sequence];
+	const view = createDetachedRunView({
+		pi: { sendMessage: (message: unknown, options?: unknown) => messages.push({ message, options }) },
+		ui: { setWidget: (key: string, content: unknown) => widgets.push({ key, content }) },
+		cwd: "/tmp",
+		runId: "view-run",
+		load: () => queue.length ? queue.shift()! : initial,
+	});
+	return { view, widgets, messages };
+}
+
+test("detached view: renders running → done → terminal result and stops", () => {
+	const running = state("running", { prepare: "done", work: "running" });
+	const done = state("completed", { prepare: "done", work: "done" }, "RESULT OK");
+	const h = harness(running, [running, done, done]);
+	h.view.poll();
+	assert.equal(h.widgets.length, 1, "first poll paints the widget");
+	assert.equal(h.messages.length, 0, "a running run must not post a result");
+	const lines = h.widgets[0]!.content as string[];
+	const text = lines.join("\n");
+	assert.match(text, /prepare/);
+	assert.match(text, /work/);
+
+	h.view.poll();
+	assert.equal(h.widgets.length, 3, "changed phases repaint, then the widget clears on completion");
+	assert.equal(h.messages.length, 1, "terminal state posts exactly one result");
+	const posted = h.messages[0]!;
+	assert.equal((posted.message as any).customType, DETACHED_RUN_RESULT_TYPE);
+	assert.equal((posted.message as any).details.state.status, "completed");
+	assert.equal((posted.message as any).details.finalOutput, "RESULT OK");
+	assert.deepEqual(posted.options, { triggerTurn: false });
+	assert.equal(h.widgets.at(-1)!.content, undefined, "widget is cleared on completion");
+	assert.equal(h.view.finished, true);
+
+	h.view.poll();
+	assert.equal(h.messages.length, 1, "no duplicate result after terminal state");
+});
+
+test("detached view: tolerates load errors and terminalizes after a vanished run", () => {
+	let calls = 0;
+	const missing: any[] = [];
+	const view = createDetachedRunView({
+		pi: { sendMessage: (message: unknown) => missing.push(message) },
+		ui: { setWidget: () => {} },
+		cwd: "/tmp",
+		runId: "view-run",
+		load: () => {
+			calls += 1;
+			if (calls === 1) throw new Error("transient store read");
+			return calls === 2 ? state("running", { work: "running" }) : null;
+		},
+		onMissing: () => missing.push("missing"),
+	});
+	view.poll();
+	assert.equal(view.finished, false, "a failed read must not kill the view");
+	view.poll();
+	view.poll();
+	assert.equal(view.finished, true);
+	assert.equal(missing.at(-2), "missing");
+	assert.equal((missing.at(-1) as any).details.state, null);
+});
+
+// Seeded PBT (no external dependency, mirroring the pi-autoresearch PBT
+// convention of a reproducible printed seed): across arbitrary interleavings
+// of snapshots, the view must never paint after termination, must post exactly
+// one result, and must not repaint an identical snapshot.
+function seeded(seed: number): () => number {
+	let s = seed >>> 0;
+	return () => {
+		s = (s + 0x6D2B79F5) >>> 0;
+		let t = s;
+		t = Math.imul(t ^ (t >>> 15), t | 1);
+		t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+	};
+}
+
+test("detached view property: 64 seeded snapshot sequences keep terminal invariants (seed=20261129)", () => {
+	const rand = seeded(20261129);
+	for (let caseNo = 0; caseNo < 64; caseNo += 1) {
+		const length = 1 + Math.floor(rand() * 12);
+		const sequence: RunState[] = [];
+		const terminalAt = Math.floor(rand() * length);
+		for (let i = 0; i < length; i += 1) {
+			const status: RunState["status"] = i < terminalAt ? "running" : "completed";
+			sequence.push(state(status, { work: status === "running" ? "running" : "done" }, status === "running" ? "" : `OUT-${caseNo}`));
+		}
+		const widgets: unknown[] = [];
+		const messages: unknown[] = [];
+		const view = createDetachedRunView({
+			pi: { sendMessage: (m: unknown) => messages.push(m) },
+			ui: { setWidget: (_key: string, content: unknown) => widgets.push(content) },
+			cwd: "/tmp",
+			runId: `view-${caseNo}`,
+			load: () => sequence.shift() ?? null,
+		});
+		for (let i = 0; i < length + 2; i += 1) view.poll();
+		assert.equal(messages.length, 1, `case ${caseNo}: exactly one terminal result`);
+		assert.equal(widgets.length >= 2, true, `case ${caseNo}: at least one paint and one clear`);
+		assert.equal(widgets.at(-1), undefined, `case ${caseNo}: widget cleared at terminal state`);
+		assert.equal(view.finished, true);
+	}
+});
+
+test("detached view: start/stop drives the injected timer", () => {
+	let tick: (() => void) | undefined;
+	let cleared = 0;
+	const widgets: unknown[] = [];
+	const view = createDetachedRunView({
+		pi: { sendMessage: () => {} },
+		ui: { setWidget: (_key: string, content: unknown) => widgets.push(content) },
+		cwd: "/tmp",
+		runId: "view-run",
+		load: () => state("running", { work: "running" }),
+		setInterval: (fn) => { tick = fn as () => void; return "timer"; },
+		clearInterval: () => { cleared += 1; },
+	});
+	view.start();
+	assert.equal(typeof tick, "function");
+	assert.equal(widgets.length, 1, "start() polls immediately");
+	tick!();
+	assert.equal(widgets.length, 1, "identical snapshots do not repaint");
+	view.stop();
+	assert.equal(cleared, 1);
+	assert.equal(view.finished, true);
+});
