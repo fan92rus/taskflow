@@ -75,8 +75,8 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 			? Object.values(state.phases).find((phase) => phase.status === "failed")
 			: undefined;
 		const diagnostics = failedPhase
-			? [`Phase: ${failedPhase.id}`, `Error: ${failedPhase.error ?? failedPhase.stopReason ?? "phase failed"}`,
-				...(failedPhase.output ? [`Output: ${failedPhase.output.split("\n").slice(0, 3).join("\n")}`] : [])].join("\n")
+			? [`Phase: ${failedPhase.id}`, `Error: ${failedPhase.error ?? "phase failed"}`,
+				...(failedPhase.output ? ["Output:", ...failedPhase.output.split("\n").slice(0, 3)] : [])].join("\n")
 			: "";
 		const text = `Taskflow '${state?.flowName ?? opts.runId}' ${state?.status ?? "unknown"} (${summary}). Run id: ${opts.runId}${diagnostics ? `\n${diagnostics}` : ""}`;
 		opts.pi.sendMessage({
