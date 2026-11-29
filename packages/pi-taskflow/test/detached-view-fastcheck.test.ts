@@ -121,6 +121,33 @@ function assertOracleLines(paint: OraclePaint, lines: string[]): void {
 	});
 }
 
+test("failed terminal diagnostics include error-only and output-only fallbacks", () => {
+	for (const phase of [
+		{ id: "work", status: "failed" as const, error: "boom", output: undefined },
+		{ id: "work", status: "failed" as const, error: undefined, output: "first\nsecond\nthird\nfourth" },
+	]) {
+		const state = makeState(PHASE_IDS.map((id) => id === "work" ? "failed" : "done"), "failed", "", 0, 0);
+		state.phases.work = { ...state.phases.work!, ...phase };
+		let message: any;
+		let widgetClearedAfterMessage = false;
+		const view = createDetachedRunView({
+			pi: { sendMessage: (value: unknown) => { message = value; } },
+			ui: { setWidget: (_key, content) => { if (content === undefined) widgetClearedAfterMessage = message !== undefined; } },
+			cwd: "/tmp", runId: "oracle-run", load: () => state,
+		});
+		view.poll();
+		const text = message.content[0].text as string;
+		assert.ok(text.includes("Phase: work"));
+		if (phase.error) assert.ok(text.includes("Error: boom"));
+		else {
+			assert.ok(text.includes("Error: phase failed"));
+			assert.ok(text.includes("Output:\nfirst\nsecond\nthird"));
+			assert.ok(!text.includes("fourth"));
+		}
+		assert.equal(widgetClearedAfterMessage, true, "widget cleanup follows sendMessage");
+	}
+});
+
 test("fast-check oracle: detached TUI surfaces match the state-sequence contract (seed=20261129)", () => {
 	fc.assert(fc.property(sequenceArb, (sequence) => {
 		const widgets: Array<string[] | undefined> = [];
