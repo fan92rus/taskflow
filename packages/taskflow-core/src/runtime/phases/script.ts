@@ -87,6 +87,9 @@ export async function runScriptCommand(opts: {
 			cwd,
 			env: childEnv,
 			detached: process.platform !== "win32",
+			// Script phases are headless: shell:true on Windows otherwise flashes
+			// a cmd.exe window for every command.
+			windowsHide: true,
 		};
 		const child = arrayForm
 			? spawn(interpRunText[0], interpRunText.slice(1), {

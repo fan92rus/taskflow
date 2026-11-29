@@ -13,7 +13,7 @@
  * runner), without needing live model access.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -31,6 +31,19 @@ const DETACHED_RUNNER_SPECIFIER = "taskflow-core/detached-runner";
 // ---------------------------------------------------------------------------
 // Bug 1: resolution must point at a real, loadable file (no `.js.js`).
 // ---------------------------------------------------------------------------
+
+test("detached spawn hides the Windows console window", () => {
+	const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+	const marker = "spawn(process.execPath, [runnerScript, tmpFile], {";
+	const start = source.indexOf(marker);
+	assert.notEqual(start, -1, "detached runner spawn call must exist");
+	const block = source.slice(start, start + 500);
+	assert.match(block, /windowsHide:\s*true/, "detached runner must not flash a console window on Windows");
+	assert.match(block, /detached:\s*true/, "the process must still be detached");
+
+	const scriptSource = readFileSync(new URL("../../taskflow-core/src/runtime/phases/script.ts", import.meta.url), "utf8");
+	assert.match(scriptSource, /windowsHide:\s*true/, "script phases must not flash a cmd.exe window");
+});
 
 test("detached-runner: resolves to a real file on disk (no `.js.js` double suffix)", () => {
 	const resolved = import.meta.resolve(DETACHED_RUNNER_SPECIFIER);

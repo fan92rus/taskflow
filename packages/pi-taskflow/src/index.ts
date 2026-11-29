@@ -1537,6 +1537,10 @@ export default function (pi: ExtensionAPI) {
 					if (parentPiEntry) childEnv[PI_TASKFLOW_PI_ENTRY_ENV] = parentPiEntry;
 					const child = spawn(process.execPath, [runnerScript, tmpFile], {
 						detached: true,
+						// Windows `detached: true` allocates a new console unless the
+						// child is explicitly spawned with CREATE_NO_WINDOW. Detached
+						// runs are headless: never flash a console window at the user.
+						windowsHide: true,
 						stdio: "ignore",
 						env: childEnv,
 					});
