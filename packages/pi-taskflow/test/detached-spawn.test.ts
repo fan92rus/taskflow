@@ -256,9 +256,12 @@ test("detached-runner: injects the host runner so phases do not hit 'No subagent
 	const cwd = mkdtempSync(join(tmpdir(), "issue3-runner-"));
 	const contextDir = mkdtempSync(join(tmpdir(), "taskflow-detach-runner-"));
 	try {
+		const captureFile = join(contextDir, "supervisor.json");
+		const fakePi = join(contextDir, "fake-pi.mjs");
+		writeFileSync(fakePi, `import { readFileSync, writeFileSync } from "node:fs";\nconst args = process.argv.slice(2);\nconst value = (flag) => { const i = args.indexOf(flag); return i < 0 ? null : args[i + 1]; };\nwriteFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ tools: value("--tools"), target: process.env.PI_SUBAGENT_ORCHESTRATOR_TARGET ?? null, sessionId: process.env.PI_SUBAGENT_ORCHESTRATOR_SESSION_ID ?? null, timeout: process.env.PI_INTERCOM_ASK_TIMEOUT_MS ?? null, guidance: value("--append-system-prompt") ? readFileSync(value("--append-system-prompt"), "utf8") : "" }));\n`);
 		const def: Taskflow = {
 			name: "runner-inject",
-			phases: [{ id: "p1", type: "agent", agent: "executor", task: "say hi" }],
+			phases: [{ id: "p1", type: "agent", agent: "executor", task: "say hi", tools: ["read"], supervisor: { target: "parent", timeoutMs: 1800000 } }],
 		};
 		const runId = "runner-inject-test";
 		saveRun({
@@ -284,6 +287,7 @@ test("detached-runner: injects the host runner so phases do not hit 'No subagent
 		const exitCode = await new Promise<number | null>((resolve) => {
 			const child = spawn(process.execPath, [...nodeFlags, resolved, ctxFile], {
 				stdio: ["ignore", "pipe", "pipe"],
+				env: { ...process.env, PI_TASKFLOW_PI_ENTRY: fakePi, PI_SESSION_ID: "detached-parent-session", PI_INTERCOM_SESSION_ID: "detached-parent-session" },
 			});
 			let stderr = "";
 			child.stderr.on("data", (c: Buffer) => { stderr += c.toString(); });
@@ -308,6 +312,12 @@ test("detached-runner: injects the host runner so phases do not hit 'No subagent
 		const after = loadRun(cwd, runId);
 		assert.ok(after, "run must be persisted by the detached-runner");
 		const phaseErr = after!.phases["p1"]?.error ?? "";
+		const bridge = JSON.parse(readFileSync(captureFile, "utf8"));
+		assert.equal(bridge.target, "detached-parent-session", "detached injected runner must resolve parent bridge target");
+		assert.equal(bridge.sessionId, "detached-parent-session");
+		assert.equal(bridge.timeout, "1800000");
+		assert.match(bridge.tools, /contact_supervisor/, "tool allowlist must include supervisor bridge tool");
+		assert.match(bridge.guidance, /contact_supervisor/, "appended prompt must explain the supervisor bridge");
 		assert.doesNotMatch(
 			phaseErr,
 			/No subagent runner injected/,
