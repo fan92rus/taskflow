@@ -39,7 +39,10 @@ function read(file: string): ObservedJson {
 function identity(value: unknown): value is DirectoryIdentity {
 	if (!value || typeof value !== "object") return false;
 	const v = value as DirectoryIdentity;
-	return Number.isSafeInteger(v.dev) && Number.isSafeInteger(v.ino) && v.dev >= 0 && v.ino > 0;
+	// Windows volume serials and file inodes returned by fs.lstatSync may exceed
+	// Number.MAX_SAFE_INTEGER. Writer and reader serialize the same Number, so
+	// accept finite integers here instead of rejecting valid Windows identities.
+	return Number.isInteger(v.dev) && Number.isInteger(v.ino) && v.dev >= 0 && v.ino > 0;
 }
 function intent(value: unknown, queueName: string): BootstrapIntent {
 	if (!value || typeof value !== "object") throw fault("invalid bootstrap intent");
