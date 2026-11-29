@@ -25,6 +25,8 @@ export interface DetachedViewPi {
 }
 export interface DetachedViewUi {
 	setWidget(key: string, content: unknown): void;
+	/** Footer status is visible even when the widget area is collapsed. */
+	setStatus?(key: string, text: string | undefined): void;
 }
 export interface DetachedViewOptions {
 	pi: DetachedViewPi;
@@ -69,6 +71,7 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 		finished = true;
 		if (timer !== undefined) clearTimer(timer);
 		opts.ui.setWidget(widgetKey(opts.runId), undefined);
+		opts.ui.setStatus?.(widgetKey(opts.runId), undefined);
 		const summary = state ? summarizeRun(state) : "run file unavailable";
 		const text = `Taskflow '${state?.flowName ?? opts.runId}' ${state?.status ?? "unknown"} (${summary}). Run id: ${opts.runId}`;
 		opts.pi.sendMessage({
@@ -97,7 +100,9 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 		const key = renderKey(state);
 		if (key !== lastKey) {
 			lastKey = key;
-			opts.ui.setWidget(widgetKey(opts.runId), renderProgress(state, plainTheme).split("\n"));
+			const lines = renderProgress(state, plainTheme).split("\n");
+			opts.ui.setWidget(widgetKey(opts.runId), lines);
+			opts.ui.setStatus?.(widgetKey(opts.runId), lines[0]);
 		}
 		if (state.status !== "running") finish(state);
 	};
@@ -115,6 +120,7 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 			finished = true;
 			if (timer !== undefined) clearTimer(timer);
 			opts.ui.setWidget(widgetKey(opts.runId), undefined);
+			opts.ui.setStatus?.(widgetKey(opts.runId), undefined);
 		},
 		get finished(): boolean { return finished; },
 	};

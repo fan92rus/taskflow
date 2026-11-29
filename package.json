@@ -51,6 +51,7 @@
 		"@earendil-works/pi-tui": "1.0.0",
 		"@types/node": "^26",
 		"charterarc": "workspace:*",
+		"fast-check": "4.11.0",
 		"taskflow-control": "workspace:*",
 		"taskflow-core": "workspace:*",
 		"taskflow-hosts": "workspace:*",

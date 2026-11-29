@@ -61,6 +61,9 @@ export function collectEvidence(frames) {
 		f.type === "extension_ui_request" && f.method === "setWidget" &&
 		String(f.widgetKey ?? "").startsWith("taskflow:detached:") &&
 		Array.isArray(f.widgetLines));
+	const status = frames.find((f) =>
+		f.type === "extension_ui_request" && f.method === "setStatus" &&
+		String(f.statusKey ?? "").startsWith("taskflow:detached:"));
 	const isResult = (f) => f.customType === "taskflow-run-result" ||
 		f.message?.customType === "taskflow-run-result" ||
 		f.entry?.customType === "taskflow-run-result" ||
@@ -70,9 +73,10 @@ export function collectEvidence(frames) {
 	const missing = [];
 	if (!detachStart) missing.push("detached taskflow tool start");
 	if (!widget) missing.push("live detached widget lines");
+	if (!status) missing.push("live detached footer status");
 	if (!result) missing.push("taskflow-run-result message");
 	if (!settled) missing.push("agent_settled");
-	return { ok: missing.length === 0, missing, detachStart, widget, result, settled };
+	return { ok: missing.length === 0, missing, detachStart, widget, status, result, settled };
 }
 
 export async function runHarness(args) {

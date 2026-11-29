@@ -34,6 +34,7 @@ test("PI-RPC harness: accepts a detached run with live widget and terminal resul
 	assert.deepEqual(summary.missing, []);
 	assert.ok(frames.some((f) => f.direction === "to_pi" && f.record.type === "prompt"));
 	assert.ok(frames.some((f) => f.record.method === "setWidget" && String(f.record.widgetKey).startsWith("taskflow:detached:")));
+	assert.ok(frames.some((f) => f.record.method === "setStatus" && String(f.record.statusKey).startsWith("taskflow:detached:")));
 	assert.ok(frames.some((f) => f.record.customType === "taskflow-run-result" && f.record.details.finalOutput === "RPC_DETACH_OK"));
 	assert.ok(frames.some((f) => f.record.type === "agent_settled"));
 });

@@ -20,6 +20,9 @@ input.on("line", (line) => {
 		out({ type: "extension_ui_request", id: "widget-1", method: "setWidget",
 			widgetKey: "taskflow:detached:rpc-detach-run-1",
 			widgetLines: ["Taskflow rpc-detach running", "  ◐ work · 1/2 done"], placement: "aboveEditor" });
+		out({ type: "extension_ui_request", id: "status-1", method: "setStatus",
+			statusKey: "taskflow:detached:rpc-detach-run-1",
+			statusText: "Taskflow rpc-detach running" });
 	}
 	if (scenario !== "missing-result") {
 		out({ customType: "taskflow-run-result", details: {

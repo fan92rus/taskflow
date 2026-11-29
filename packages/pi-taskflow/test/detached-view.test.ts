@@ -35,16 +35,20 @@ function state(status: RunState["status"], phases: Record<string, string>, final
 
 function harness(initial: RunState | null, sequence: (RunState | null)[] = []) {
 	const widgets: Array<{ key: string; content: unknown }> = [];
+	const statuses: Array<{ key: string; text: string | undefined }> = [];
 	const messages: any[] = [];
 	const queue = [...sequence];
 	const view = createDetachedRunView({
 		pi: { sendMessage: (message: unknown, options?: unknown) => messages.push({ message, options }) },
-		ui: { setWidget: (key: string, content: unknown) => widgets.push({ key, content }) },
+		ui: {
+			setWidget: (key: string, content: unknown) => widgets.push({ key, content }),
+			setStatus: (key: string, text: string | undefined) => statuses.push({ key, text }),
+		},
 		cwd: "/tmp",
 		runId: "view-run",
 		load: () => queue.length ? queue.shift()! : initial,
 	});
-	return { view, widgets, messages };
+	return { view, widgets, statuses, messages };
 }
 
 test("detached view: renders running → done → terminal result and stops", () => {
@@ -58,6 +62,8 @@ test("detached view: renders running → done → terminal result and stops", ()
 	const text = lines.join("\n");
 	assert.match(text, /prepare/);
 	assert.match(text, /work/);
+	assert.equal(h.statuses.length, 1, "footer status mirrors the first widget line");
+	assert.equal(h.statuses[0]!.text, lines[0]);
 
 	h.view.poll();
 	assert.equal(h.widgets.length, 3, "changed phases repaint, then the widget clears on completion");
@@ -68,6 +74,7 @@ test("detached view: renders running → done → terminal result and stops", ()
 	assert.equal((posted.message as any).details.finalOutput, "RESULT OK");
 	assert.deepEqual(posted.options, { triggerTurn: false });
 	assert.equal(h.widgets.at(-1)!.content, undefined, "widget is cleared on completion");
+	assert.equal(h.statuses.at(-1)!.text, undefined, "footer status is cleared on completion");
 	assert.equal(h.view.finished, true);
 
 	h.view.poll();
