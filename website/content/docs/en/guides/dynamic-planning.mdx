@@ -57,12 +57,32 @@ LLM-authored plans are untrusted input. Before a generated sub-flow runs a singl
     **Nesting depth.** Inline `def` sub-flows may nest at most **5 levels** deep. A generated flow that itself spawns another generated flow is counted on the same counter, so neither axis can multiply the other.
   </Step>
   <Step>
-    **Capability restrictions.** A generated flow may not run `script` phases (arbitrary shell execution), may not use `code-compiles` or `regex` scorers in gates (compiler execution and ReDoS risk), and may not request isolated `cwd` keywords (`temp`, `dedicated`, `worktree`).
+    **Capability restrictions.** By default a generated flow may not run `script` phases (arbitrary shell execution), may not use `code-compiles` or `regex` scorers in gates (compiler execution and ReDoS risk), and may not request isolated `cwd` keywords (`temp`, `dedicated`, `worktree`).
   </Step>
   <Step>
-    **Filesystem containment.** A generated phase's `cwd` must stay inside the run's working directory — it cannot escape to read or write elsewhere.
+    **Filesystem containment.** By default a generated phase's `cwd` must stay inside the run's working directory — it cannot escape to read or write elsewhere.
   </Step>
 </Steps>
+
+## Trusted generated defs
+
+Set `"defTrusted": true` on the `flow` (or `expand`) phase when the def is
+author-controlled:
+
+```json title="flow — trusted generated def"
+{
+  "id": "execute",
+  "type": "flow",
+  "def": "{steps.prepare.json}",
+  "defTrusted": true,
+  "dependsOn": ["prepare"]
+}
+```
+
+The flag alone is sufficient — no provenance check is performed. Trusted defs
+may use `script`, context pre-reads, explicit `cwd`, and `code-compiles`/`regex`
+scorers. Breadth caps (100 phases, 200 map items, 16 concurrency, depth 5)
+still apply.
 
 ### Fail-open on a bad plan
 
@@ -82,12 +102,12 @@ The caps exist to keep a runaway model from spending your budget on a graph it i
 | Max map items | 200 | A generated `map` fans out over a 10,000-element array returned by an upstream agent. |
 | Max concurrency | 16 | A generated flow sets `concurrency: 500` and spawns hundreds of subagents at once. |
 | Nesting depth | 5 | A plan spawns a plan that spawns a plan, recursing without bound. |
-| No `script` | — | A generated flow runs `script` phases that execute arbitrary shell commands. |
+| No `script` by default | — | A generated flow runs `script` phases that execute arbitrary shell commands. |
 
 When a cap is exceeded, the validation fails and the phase fails open with a `defError` explaining which cap was hit.
 
 <Callout type="info">
-  These caps apply **only** to runtime-generated sub-flows (`flow { def }` and `ctx_spawn` children). Flows you author and save are trusted — a human reviewed them — and are not subject to breadth caps.
+  Breadth caps apply **only** to runtime-generated sub-flows (`flow { def }` and `ctx_spawn` children). Flows you author and save are trusted — a human reviewed them — and are not subject to breadth caps. `defTrusted: true` lifts capability restrictions but never lifts breadth caps.
 </Callout>
 
 ## Budget clamping

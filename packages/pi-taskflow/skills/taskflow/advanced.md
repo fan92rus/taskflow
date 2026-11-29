@@ -234,19 +234,20 @@ what work to spawn — with each generated plan checked before it spends a token
   nothing to do).
 
 **Security caps on generated flows** (validation rejects; tell the planner not
-to emit these so a retry isn't wasted):
-- **No `script` phases** — shell execution from an LLM-authored plan is an RCE
-  vector; only author-written flows may use `script`.
+to emit these unless a trusted phase explicitly opts in):
+- **No `script` phases** by default — shell execution from an LLM-authored plan
+  is an RCE vector.
 - **No workspace `cwd` keywords** (`temp`/`dedicated`/`worktree`) and no `cwd`
-  escaping the run directory.
+  escaping the run directory by default.
 - Breadth caps: ≤100 phases, concurrency ≤16 (flow and per-phase).
 - Depth: inline nesting capped at 5 (shared with `ctx_spawn` subflows).
 
-**Trusted authored defs.** A `flow` (or `expand`) phase may set
-`defTrusted: true` to mark its generated def as author-controlled. Trusted
-defs keep dynamic breadth caps but may use `script` phases, context pre-reads
-and explicit `cwd`. Defs without this flag keep the usual untrusted
-restrictions and fail-open as below.
+**Trusted defs: `defTrusted: true` is enough.** A `flow` (or `expand`) phase may
+set `defTrusted: true` to mark its generated def as author-controlled. No
+provenance check is performed: the flag alone permits `script` phases, context
+pre-reads, explicit `cwd`, and `code-compiles`/`regex` scorers in the generated
+def. Breadth caps still apply. Defs without the flag keep the untrusted
+restrictions above and fail-open as below.
 
 **Fail-open semantics:** if the `def` doesn't parse, has the wrong shape, or
 fails validation, the phase completes with `status: "done"` and a `defError`

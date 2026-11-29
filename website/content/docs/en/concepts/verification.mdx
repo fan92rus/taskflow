@@ -156,11 +156,11 @@ For those generated sub-flows, verification applies a second layer of hardening 
 - At most **200 map items** per fan-out.
 - At most **16** concurrent subagents.
 - At most **5 levels** of nested sub-flows.
-- `cwd` must stay contained within the run directory — no escaping to siblings or parents.
-- No `script` phases (shell execution is too powerful to hand to a model).
-- No `code-compiles` or `regex` scoring gate types (compiler execution and ReDoS risk).
+- By default, `cwd` must stay contained within the run directory — no escaping to siblings or parents.
+- By default, no `script` phases (shell execution is too powerful to hand to a model).
+- By default, no `code-compiles` or `regex` scoring gate types (compiler execution and ReDoS risk).
 
-None of this applies to flows you write yourself. It exists solely so a generated plan cannot accidentally — or maliciously — DoS your machine.
+None of this applies to flows you write yourself. For runtime-generated defs, setting `defTrusted: true` on the `flow`/`expand` phase lifts the capability bans; breadth caps still apply. The default exists so a generated plan cannot accidentally — or maliciously — DoS your machine.
 
 ## Make it part of your loop
 

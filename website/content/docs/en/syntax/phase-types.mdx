@@ -312,7 +312,9 @@ Pass `def` instead of `use` to run an inline or runtime-generated definition:
 ```
 
 <Callout type="info">
-  **Generated sub-flows are hardened.** Because LLM-authored plans are untrusted, runtime-generated `def` sub-flows are subject to extra limits: max `100` phases, max `200` map items, max `16` concurrency, max `5` nesting levels, no `script` phases, and `cwd` cannot escape the run directory. If validation fails, the phase reports `defError` and the run continues (fail-open for generated plans).
+  **Generated sub-flows are hardened by default.** Because LLM-authored plans are untrusted, runtime-generated `def` sub-flows are subject to extra limits: max `100` phases, max `200` map items, max `16` concurrency, max `5` nesting levels. By default they may not use `script` phases and `cwd` cannot escape the run directory. If validation fails, the phase reports `defError` and the run continues (fail-open for generated plans).
+
+  Add `"defTrusted": true` to the `flow` (or `expand`) phase to mark the def as author-controlled. The flag alone permits `script`, context pre-reads, explicit `cwd`, and `code-compiles`/`regex` scorers. Breadth caps still apply.
 </Callout>
 
 ## Repeat until done: `loop`
@@ -479,7 +481,7 @@ When several approaches can answer the same question and **latency** matters mor
 Optional `maxNodes` caps fragment size (default 50, hard max 100). Dynamic validation matches `flow{def}` security caps.
 
 <Callout type="warn">
-  **Security caps.** Like `flow{def}`, `expand` enforces max 100 phases, 200 map items, 16 concurrency, 5 nesting levels, no `script`, and `cwd` containment. In `graft` mode, child ids are promoted as `\u003cexpandId\u003e-\u003cchildId\u003e` and any `{steps.X}` references inside the fragment are rewritten with the same prefix.
+  **Security caps.** Like `flow{def}`, `expand` enforces max 100 phases, 200 map items, 16 concurrency and 5 nesting levels. By default it also blocks `script` and `cwd` escapes; `defTrusted: true` on the `expand` phase lifts those capability bans. In `graft` mode, child ids are promoted as `\u003cexpandId\u003e-\u003cchildId\u003e` and any `{steps.X}` references inside the fragment are rewritten with the same prefix.
 </Callout>
 
 ## The complete PR-review flow
@@ -658,8 +660,9 @@ Every phase accepts these fields. Some are ignored or forbidden on specific phas
 
 - **`use`** (`string`): name of a saved flow to run. Mutually exclusive with `def`.
 - **`def`**: inline or runtime-generated flow definition. A string is interpolated then JSON-parsed; an object is used directly. Accepts a full `Taskflow`, a bare phases array, or `{phases:[...]}` (auto-wrapped). Validated before execution; on failure the phase reports `defError` and the run continues.
+- **`defTrusted`** (`boolean`, default `false`): opt in to trusted generated defs. When true, `script`, context pre-reads, explicit `cwd`, and `code-compiles`/`regex` scorers are allowed; breadth caps remain. The flag alone is sufficient.
 - **`with`** (`Record<string, unknown>`): args passed to the sub-flow. String values support interpolation.
-- Runtime-generated `def` sub-flows are hardened: max `100` phases, `200` map items, `16` concurrency, `5` nesting levels, no `script`, `cwd` contained under the run directory.
+- Runtime-generated `def` sub-flows are hardened by default: max `100` phases, `200` map items, `16` concurrency, `5` nesting levels, no `script`, `cwd` contained under the run directory. `defTrusted: true` lifts the capability bans, not the caps.
 
 </details>
 

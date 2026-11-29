@@ -141,7 +141,7 @@ The runtime enforces containment at two levels:
 
 2. **`temp` and `worktree` deletion is root-restricted.** The `rmrf` helper refuses to delete anything outside the OS tmpdir and the run's own `ws/` tree. Even if a future bug produced a wrong path, the containment check prevents deletion of project files.
 
-3. **Dynamic sub-flows cannot use workspace keywords at all.** A generated sub-flow (one authored by an LLM via `flow { def }` or `ctx_spawn`) is rejected by validation if any phase sets `cwd` to `temp`, `dedicated`, or `worktree`. LLM-authored plans must not allocate isolated directories or create git worktrees that mutate the repository. Only author-written flows may use workspace isolation.
+3. **Dynamic sub-flows cannot use workspace keywords by default.** A generated sub-flow (one authored by an LLM via `flow { def }` or `ctx_spawn`) is rejected by validation if any phase sets `cwd` to `temp`, `dedicated`, or `worktree`. Set `defTrusted: true` on the generated `flow`/`expand` phase when the def is author-controlled; the flag alone permits workspace keywords and explicit `cwd`. Untrusted plans must not allocate isolated directories or create git worktrees that mutate the repository.
 
 ## Choosing the right mode
 
