@@ -585,7 +585,7 @@ async function runFlow(
 			// `replay` can re-evaluate the run offline. Absent in tests = no-op.
 			trace: new FileTraceSink(traceFilePath(runsDir(ctx.cwd), state.flowName, state.runId)),
 			// Synchronous runs cannot block on the interactive supervisor bridge.
-			runTask: createPiSubagentRunner(settings.taskflow.piChild, { allowSupervisor: false }).runTask,
+			runTask: createPiSubagentRunner(settings.taskflow.piChild).runTask,
 			requestApproval,
 			loadSavedFlow: (name: string) => {
 				const saved = getFlow(ctx.cwd, name);
@@ -1294,7 +1294,7 @@ export default function (pi: ExtensionAPI) {
 					agents,
 					globalThinking: settings.globalThinking,
 					signal,
-					runTask: createPiSubagentRunner(settings.taskflow.piChild, { allowSupervisor: false }).runTask,
+					runTask: createPiSubagentRunner(settings.taskflow.piChild).runTask,
 					loadSavedFlow: (name: string) => {
 						const saved = getFlow(ctx.cwd, name);
 						return saved ? { def: saved.def, filePath: saved.filePath, sourceDirIdentity: saved.sourceDirIdentity } : undefined;
@@ -2076,7 +2076,7 @@ export default function (pi: ExtensionAPI) {
 					cwdBridgeMode: cwdBridgeModeFromEnv(),
 					agents,
 					globalThinking: settings.globalThinking,
-					runTask: createPiSubagentRunner(settings.taskflow.piChild, { allowSupervisor: false }).runTask,
+					runTask: createPiSubagentRunner(settings.taskflow.piChild).runTask,
 					loadSavedFlow: (name: string) => {
 						const saved = getFlow(ctx.cwd, name);
 						return saved ? { def: saved.def, filePath: saved.filePath, sourceDirIdentity: saved.sourceDirIdentity } : undefined;

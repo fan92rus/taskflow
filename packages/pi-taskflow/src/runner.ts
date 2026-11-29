@@ -60,19 +60,6 @@ export const SUPERVISOR_TOOL_NAMES = ["contact_supervisor"] as const;
 /** Magic target meaning “the interactive Pi session that launched this run”. */
 export const PARENT_SUPERVISOR_TARGET = "parent";
 
-const SUPERVISOR_DISABLED_NOTICE = "Supervisor escalation is disabled in this synchronous run. Choose the safest reversible option, record the decision in your output, and continue.";
-
-/** Remove complete sentences that instruct escalation, preserving the remaining prompt. */
-export function stripSupervisorInstructions(task: string): string {
-	const kept: string[] = [];
-	for (const match of task.matchAll(/[^.!?]*(?:[.!?]+|$)/gs)) {
-		const sentence = match[0];
-		if (sentence && !sentence.toLowerCase().includes("contact_supervisor")) kept.push(sentence);
-	}
-	const content = kept.join("").trim();
-	return content ? `${content}\n\n${SUPERVISOR_DISABLED_NOTICE}` : SUPERVISOR_DISABLED_NOTICE;
-}
-
 /** Guidance appended when a phase opts into supervisor escalation. */
 export const SUPERVISOR_TOOLS_GUIDANCE = [
 	"## Supervisor escalation",
@@ -455,7 +442,7 @@ export async function runAgentTask(
 	}
 	// Supervisor escalation is an explicit phase opt-in. Extend the allowlist so
 	// the registered contact_supervisor tool is not filtered out by --tools.
-	if (opts.supervisor && tools && tools.length > 0) {
+	if (opts.supervisor && process.env.TASKFLOW_DETACHED_RUNNER === "1" && tools && tools.length > 0) {
 		tools = [...new Set([...tools, ...SUPERVISOR_TOOL_NAMES])];
 	}
 
@@ -503,7 +490,7 @@ export async function runAgentTask(
 		const appendedPrompt = [
 			agent.systemPrompt.trim(),
 			ctxEnabled ? CTX_TOOLS_GUIDANCE : "",
-			opts.supervisor ? SUPERVISOR_TOOLS_GUIDANCE : "",
+			opts.supervisor && process.env.TASKFLOW_DETACHED_RUNNER === "1" ? SUPERVISOR_TOOLS_GUIDANCE : "",
 		]
 			.filter(Boolean)
 			.join("\n\n");
@@ -546,7 +533,7 @@ export async function runAgentTask(
 		delete childEnv.PI_SUBAGENT_CHILD_AGENT;
 		delete childEnv.PI_SUBAGENT_CHILD_INDEX;
 		delete childEnv.PI_INTERCOM_ASK_TIMEOUT_MS;
-		if (opts.supervisor) {
+		if (opts.supervisor && process.env.TASKFLOW_DETACHED_RUNNER === "1") {
 			// `target: "parent"` resolves to the interactive Pi session that
 			// launched this taskflow run. Passing the exact session id through the
 			// dedicated intercom env makes the route authoritative, so no /alias
@@ -624,21 +611,15 @@ export const piSubagentRunner: SubagentRunner<AgentConfig> = {
 
 /** Create a host-authorized Pi runner. The normalized configuration is copied
  * into the closure so nested/dynamic flows can only inherit the same authority. */
-export function createPiSubagentRunner(raw: unknown = DEFAULT_PI_CHILD_SETTINGS, options: { allowSupervisor?: boolean } = {}): SubagentRunner<AgentConfig> {
+export function createPiSubagentRunner(raw: unknown = DEFAULT_PI_CHILD_SETTINGS): SubagentRunner<AgentConfig> {
 	const normalized = normalizePiChildSettings(raw);
-	const allowSupervisor = options.allowSupervisor !== false;
 	const snapshot: PiChildSettings = {
 		...normalized,
 		extensions: [...normalized.extensions],
 	};
 	return {
-		runTask: (cwd, agents, agentName, task, opts, globalThinking) => {
-			if (allowSupervisor) return runAgentTask(cwd, agents, agentName, task, opts, globalThinking, snapshot);
-			const agent = agents.find((candidate) => candidate.name === agentName);
-			const tools = (opts.tools ?? agent?.tools)?.filter((name) => !SUPERVISOR_TOOL_NAMES.includes(name as "contact_supervisor"));
-			const runOpts = { ...opts, supervisor: undefined, ...(tools ? { tools } : {}) };
-			return runAgentTask(cwd, agents, agentName, stripSupervisorInstructions(task), runOpts, globalThinking, snapshot);
-		},
+		runTask: (cwd, agents, agentName, task, opts, globalThinking) =>
+			runAgentTask(cwd, agents, agentName, task, opts, globalThinking, snapshot),
 	};
 }
 
