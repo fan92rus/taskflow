@@ -54,7 +54,9 @@ function makeState(
 		args: {},
 		status,
 		phases: Object.fromEntries(statuses.map((st, i) => [PHASE_IDS[i], {
-			id: PHASE_IDS[i], status: st, usage: { ...emptyUsage(), input: usageIn, output: usageOut }, startedAt: 1,
+			id: PHASE_IDS[i], status: st, error: st === "failed" ? `ERROR-${PHASE_IDS[i]}` : undefined,
+			output: st === "failed" ? `DIAGNOSTIC-${PHASE_IDS[i]}\nline2` : undefined,
+			usage: { ...emptyUsage(), input: usageIn, output: usageOut }, startedAt: 1,
 		}])),
 		createdAt: 1,
 		updatedAt: 1,
@@ -153,6 +155,15 @@ test("fast-check oracle: detached TUI surfaces match the state-sequence contract
 			assert.equal((messages[0]!.message as any).customType, DETACHED_RUN_RESULT_TYPE);
 			assert.equal((messages[0]!.message as any).details.state.status, expected.result.state.status);
 			assert.equal((messages[0]!.message as any).details.finalOutput, expected.result.state.finalOutput);
+			const terminalText = (messages[0]!.message as any).content[0].text as string;
+			const failed = Object.values(expected.result.state.phases).find((phase) => phase.status === "failed");
+			if (expected.result.state.status === "failed" && failed?.error) {
+				assert.ok(terminalText.includes(`Phase: ${failed.id}`));
+				assert.equal(terminalText.split(failed.error).length - 1, 1, "failure error appears exactly once in terminal text");
+				assert.ok(terminalText.includes(failed.output!.split("\n")[0]!));
+			} else {
+				assert.doesNotMatch(terminalText, /ERROR-/);
+			}
 			assert.deepEqual(messages[0]!.options, { triggerTurn: false });
 		}
 		assert.equal(view.finished, true, "terminal snapshot stops polling");
