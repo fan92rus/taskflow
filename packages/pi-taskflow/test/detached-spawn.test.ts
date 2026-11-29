@@ -318,3 +318,9 @@ test("detached-runner: injects the host runner so phases do not hit 'No subagent
 		rmSync(contextDir, { recursive: true, force: true });
 	}
 });
+
+test("taskflow run requires detach:true; detached execution remains wired", () => {
+	const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+	assert.match(source, /if \(params\.detach !== true\)[\s\S]{0,180}Synchronous taskflow runs are retired[\s\S]{0,100}detach:true/);
+	assert.match(source, /if \(params\.detach\) \{/);
+});

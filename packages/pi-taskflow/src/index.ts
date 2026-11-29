@@ -1425,6 +1425,9 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			// run
+			if (params.detach !== true) {
+				return errorResult(action, 'Synchronous taskflow runs are retired. Set detach:true to run this taskflow in the background.');
+			}
 			// Auto-parse string args — LLMs sometimes pass a JSON string.
 			let resolvedArgs: Record<string, unknown> | undefined;
 			if (typeof params.args === "string") {
