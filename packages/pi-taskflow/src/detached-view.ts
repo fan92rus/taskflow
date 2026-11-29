@@ -70,15 +70,22 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 	const finish = (state: RunState | null): void => {
 		finished = true;
 		if (timer !== undefined) clearTimer(timer);
-		opts.ui.setWidget(widgetKey(opts.runId), undefined);
-		opts.ui.setStatus?.(widgetKey(opts.runId), undefined);
 		const summary = state ? summarizeRun(state) : "run file unavailable";
-		const text = `Taskflow '${state?.flowName ?? opts.runId}' ${state?.status ?? "unknown"} (${summary}). Run id: ${opts.runId}`;
+		const failedPhase = state?.status === "failed"
+			? Object.values(state.phases).find((phase) => phase.status === "failed")
+			: undefined;
+		const diagnostics = failedPhase
+			? [`Phase: ${failedPhase.id}`, `Error: ${failedPhase.error ?? failedPhase.stopReason ?? "phase failed"}`,
+				...(failedPhase.output ? [`Output: ${failedPhase.output.split("\n").slice(0, 3).join("\n")}`] : [])].join("\n")
+			: "";
+		const text = `Taskflow '${state?.flowName ?? opts.runId}' ${state?.status ?? "unknown"} (${summary}). Run id: ${opts.runId}${diagnostics ? `\n${diagnostics}` : ""}`;
 		opts.pi.sendMessage({
 			customType: DETACHED_RUN_RESULT_TYPE,
 			content: [{ type: "text", text }],
 			details: { state, finalOutput: state?.finalOutput ?? "", runId: opts.runId },
 		}, { triggerTurn: false });
+		opts.ui.setWidget(widgetKey(opts.runId), undefined);
+		opts.ui.setStatus?.(widgetKey(opts.runId), undefined);
 	};
 
 	const poll = (): void => {
