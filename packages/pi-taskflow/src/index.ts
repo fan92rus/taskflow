@@ -584,11 +584,8 @@ async function runFlow(
 			// subagent call + runtime decisions to an append-only JSONL so a future
 			// `replay` can re-evaluate the run offline. Absent in tests = no-op.
 			trace: new FileTraceSink(traceFilePath(runsDir(ctx.cwd), state.flowName, state.runId)),
-			// Inject the pi subagent runner. Core is host-neutral and its default
-			// runTask is a no-op stub, so every host MUST inject its own — omitting
-			// this (as the pre-refactor code could, when the default was runAgentTask
-			// in the same package) now silently breaks all phase execution.
-			runTask: createPiSubagentRunner(settings.taskflow.piChild).runTask,
+			// Synchronous runs cannot block on the interactive supervisor bridge.
+			runTask: createPiSubagentRunner(settings.taskflow.piChild, { allowSupervisor: false }).runTask,
 			requestApproval,
 			loadSavedFlow: (name: string) => {
 				const saved = getFlow(ctx.cwd, name);
@@ -1297,7 +1294,7 @@ export default function (pi: ExtensionAPI) {
 					agents,
 					globalThinking: settings.globalThinking,
 					signal,
-					runTask: createPiSubagentRunner(settings.taskflow.piChild).runTask,
+					runTask: createPiSubagentRunner(settings.taskflow.piChild, { allowSupervisor: false }).runTask,
 					loadSavedFlow: (name: string) => {
 						const saved = getFlow(ctx.cwd, name);
 						return saved ? { def: saved.def, filePath: saved.filePath, sourceDirIdentity: saved.sourceDirIdentity } : undefined;
@@ -2079,7 +2076,7 @@ export default function (pi: ExtensionAPI) {
 					cwdBridgeMode: cwdBridgeModeFromEnv(),
 					agents,
 					globalThinking: settings.globalThinking,
-					runTask: createPiSubagentRunner(settings.taskflow.piChild).runTask,
+					runTask: createPiSubagentRunner(settings.taskflow.piChild, { allowSupervisor: false }).runTask,
 					loadSavedFlow: (name: string) => {
 						const saved = getFlow(ctx.cwd, name);
 						return saved ? { def: saved.def, filePath: saved.filePath, sourceDirIdentity: saved.sourceDirIdentity } : undefined;

@@ -13,6 +13,7 @@ import {
 	newAccumulator,
 	runAgentTask,
 	createPiSubagentRunner,
+	stripSupervisorInstructions,
 	ctxExtensionPath,
 	type RunResult,
 	sanitizeErrorMessage,
@@ -21,6 +22,16 @@ import {
 import { cleanupRunSessions, resetTrackedSessions } from "../src/session-cleanup.ts";
 import type { AgentConfig } from "taskflow-core";
 import { emptyUsage, MAX_STDOUT_LINE_BYTES } from "taskflow-core";
+
+test("stripSupervisorInstructions removes escalation sentences and preserves other instructions", () => {
+	const result = stripSupervisorInstructions(
+		"Inspect the code. If blocked, call contact_supervisor for a decision. Return valid JSON with the findings.",
+	);
+	assert.doesNotMatch(result, /contact_supervisor/i);
+	assert.match(result, /Inspect the code\./);
+	assert.match(result, /Return valid JSON with the findings\./);
+	assert.match(result, /Supervisor escalation is disabled in this synchronous run\./);
+});
 
 test("ctxExtensionPath resolves the executing source entry", () => {
 	const resolved = ctxExtensionPath();
