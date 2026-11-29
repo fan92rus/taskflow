@@ -13,7 +13,6 @@ import {
 	newAccumulator,
 	runAgentTask,
 	createPiSubagentRunner,
-	stripSupervisorInstructions,
 	ctxExtensionPath,
 	type RunResult,
 	sanitizeErrorMessage,
@@ -21,17 +20,7 @@ import {
 } from "../src/runner.ts";
 import { cleanupRunSessions, resetTrackedSessions } from "../src/session-cleanup.ts";
 import type { AgentConfig } from "taskflow-core";
-import { emptyUsage, MAX_STDOUT_LINE_BYTES } from "taskflow-core";
-
-test("stripSupervisorInstructions removes escalation sentences and preserves other instructions", () => {
-	const result = stripSupervisorInstructions(
-		"Inspect the code. If blocked, call contact_supervisor for a decision. Return valid JSON with the findings.",
-	);
-	assert.doesNotMatch(result, /contact_supervisor/i);
-	assert.match(result, /Inspect the code\./);
-	assert.match(result, /Return valid JSON with the findings\./);
-	assert.match(result, /Supervisor escalation is disabled in this synchronous run\./);
-});
+import { emptyUsage, MAX_STDOUT_LINE_BYTES, executeTaskflow, type Taskflow } from "taskflow-core";
 
 test("ctxExtensionPath resolves the executing source entry", () => {
 	const resolved = ctxExtensionPath();
@@ -1004,6 +993,7 @@ test("runAgentTask: supervisor opt-in exposes contact_supervisor bridge", async 
 	const prevAskTimeout = process.env.PI_INTERCOM_ASK_TIMEOUT_MS;
 	const prevSessionId = process.env.PI_SESSION_ID;
 	const prevIntercomSessionId = process.env.PI_INTERCOM_SESSION_ID;
+	const prevDetachedRunner = process.env.TASKFLOW_DETACHED_RUNNER;
 	delete process.env.PI_TASKFLOW_PI_BIN;
 	process.env.PI_TASKFLOW_PI_ENTRY = fakePi;
 	process.env.PI_SUBAGENT_ORCHESTRATOR_TARGET = "stale-parent";
@@ -1016,7 +1006,26 @@ test("runAgentTask: supervisor opt-in exposes contact_supervisor bridge", async 
 			{ name: "worker", description: "worker", systemPrompt: "", source: "user", filePath: "" },
 		];
 
-		await runAgentTask(dir, agents, "worker", "off", { runId: "sup-run", phaseId: "work" });
+		process.env.TASKFLOW_DETACHED_RUNNER = "1";
+		const noSupervisorFlow: Taskflow = {
+			name: "no-supervisor-phase",
+			phases: [{ id: "work", type: "agent", agent: "worker", task: "off", final: true }],
+		};
+		await executeTaskflow({
+			runId: "sup-run",
+			flowName: noSupervisorFlow.name,
+			def: noSupervisorFlow,
+			args: {},
+			status: "running",
+			phases: {},
+			createdAt: Date.now(),
+			updatedAt: Date.now(),
+			cwd: dir,
+		}, {
+			cwd: dir,
+			agents,
+			runTask: createPiSubagentRunner().runTask,
+		});
 		const off = JSON.parse(fs.readFileSync(capture, "utf-8"));
 		assert.equal(off.target, null, "stale inherited supervisor target is cleared");
 		assert.equal(off.sessionId, null, "stale inherited supervisor session id is cleared");
@@ -1024,11 +1033,33 @@ test("runAgentTask: supervisor opt-in exposes contact_supervisor bridge", async 
 		assert.equal(off.tools, null, "no tools whitelist means no forced flags");
 
 		fs.rmSync(capture, { force: true });
-		await runAgentTask(dir, agents, "worker", "on", {
+		process.env.TASKFLOW_DETACHED_RUNNER = "1";
+		const phaseFlow: Taskflow = {
+			name: "supervisor-phase",
+			phases: [{
+				id: "work",
+				type: "agent",
+				agent: "worker",
+				task: "on",
+				tools: ["read"],
+				supervisor: { target: "parent", timeoutMs: 1800000 },
+				final: true,
+			}],
+		};
+		await executeTaskflow({
 			runId: "sup-run",
-			phaseId: "work",
-			tools: ["read"],
-			supervisor: { target: "parent", timeoutMs: 1800000 },
+			flowName: phaseFlow.name,
+			def: phaseFlow,
+			args: {},
+			status: "running",
+			phases: {},
+			createdAt: Date.now(),
+			updatedAt: Date.now(),
+			cwd: dir,
+		}, {
+			cwd: dir,
+			agents,
+			runTask: createPiSubagentRunner().runTask,
 		});
 		const on = JSON.parse(fs.readFileSync(capture, "utf-8"));
 		assert.equal(on.target, "lead-session-id", "parent resolves to launching Pi session");
@@ -1051,6 +1082,8 @@ test("runAgentTask: supervisor opt-in exposes contact_supervisor bridge", async 
 		else process.env.PI_SESSION_ID = prevSessionId;
 		if (prevIntercomSessionId === undefined) delete process.env.PI_INTERCOM_SESSION_ID;
 		else process.env.PI_INTERCOM_SESSION_ID = prevIntercomSessionId;
+		if (prevDetachedRunner === undefined) delete process.env.TASKFLOW_DETACHED_RUNNER;
+		else process.env.TASKFLOW_DETACHED_RUNNER = prevDetachedRunner;
 		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
