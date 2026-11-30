@@ -32,6 +32,13 @@
 	},
 	"main": "./dist/index.js",
 	"types": "./dist/index.d.ts",
+	"exports": {
+		"./host": {
+			"types": "./dist/host.d.ts",
+			"development": "./src/host.ts",
+			"default": "./dist/host.js"
+		}
+	},
 	"files": [
 		"dist",
 		"skills"
