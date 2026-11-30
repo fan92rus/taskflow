@@ -3,6 +3,29 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import type { RunState } from "taskflow-core";
 import { loadRun, listRuns, requestDetachedCancel } from "taskflow-core";
 import { createDetachedRunView } from "./detached-view.ts";
+// pi-intercom is an optional peer: the type-only import is erased from the
+// emitted JS, and the suppression lets minimal installs typecheck without it.
+// @ts-ignore -- optional peer dependency may not be installed.
+import type { IntercomExtensionEvent, IntercomExtensionRegistration } from "pi-intercom/extension-api";
+
+/** Wire names come from pi-intercom/extension-api when it is installed; the
+ *  literals are the same stable names for hosts without the optional peer. */
+const INTERCOM_EXTENSION_API_SPECIFIER = "pi-intercom/extension-api";
+interface IntercomExtensionApiConstants {
+	INTERCOM_EXTENSION_REGISTER_EVENT?: unknown;
+	INTERCOM_EXTENSION_REGISTRY_READY_EVENT?: unknown;
+}
+const extensionApiConstants: IntercomExtensionApiConstants = await import(INTERCOM_EXTENSION_API_SPECIFIER)
+	.then((api) => api as IntercomExtensionApiConstants)
+	.catch(() => ({}));
+
+export const INTERCOM_REGISTER_EVENT = typeof extensionApiConstants.INTERCOM_EXTENSION_REGISTER_EVENT === "string"
+	? extensionApiConstants.INTERCOM_EXTENSION_REGISTER_EVENT
+	: "intercom:extension-register";
+export const INTERCOM_REGISTRY_READY_EVENT = typeof extensionApiConstants.INTERCOM_EXTENSION_REGISTRY_READY_EVENT === "string"
+	? extensionApiConstants.INTERCOM_EXTENSION_REGISTRY_READY_EVENT
+	: "intercom:extension-registry-ready";
+export const TASKFLOW_WAIT_NAMESPACE = "taskflow-wait";
 
 export type TaskflowWaitEvent =
 	| { type: "run_terminal"; runId: string; status: "completed" | "failed" | "aborted"; stopReason?: string; error?: string; diagnostics?: string[] }
@@ -13,25 +36,57 @@ export interface TaskflowHostOptions {
 	ownership?: "session" | "detached";
 }
 
-/** Host-side access to detached taskflow runs. */
+interface IntercomEventBus {
+	emit?: (name: string, payload: unknown) => void;
+	on?: (name: string, listener: (payload: unknown) => void) => void;
+}
+
+/** Translate a real IntercomExtensionEvent into the generic host wait event. */
+function toWaitEvent(raw: IntercomExtensionEvent): TaskflowWaitEvent | undefined {
+	const message = raw as { type?: unknown; fromSessionId?: unknown; payload?: unknown };
+	if (message.type !== "message" || typeof message.fromSessionId !== "string") return undefined;
+	const payload = message.payload && typeof message.payload === "object" && !Array.isArray(message.payload)
+		? message.payload as { askId?: unknown; message?: unknown; question?: unknown }
+		: {};
+	const question = typeof payload.question === "string" ? payload.question : undefined;
+	const text = typeof payload.message === "string"
+		? payload.message
+		: typeof message.payload === "string" ? message.payload : question ?? "";
+	return {
+		type: "intercom_ask",
+		askId: typeof payload.askId === "string" ? payload.askId : message.fromSessionId,
+		message: text,
+		question,
+	};
+}
+
+/** Bind inbound pi-intercom extension messages to the host's wait broker. */
 export function bindIntercomWaitEvents(pi: ExtensionAPI, emit: (event: TaskflowWaitEvent) => void): void {
-	const bus = (pi as unknown as { events?: { emit?: (name: string, payload: unknown) => void; on?: (name: string, listener: (payload: unknown) => void) => void } }).events;
+	const bus = (pi as unknown as { events?: IntercomEventBus }).events;
 	if (!bus?.emit) return;
-	const register = () => bus.emit?.("intercom:extension-register", {
-		namespace: "taskflow-wait",
-		ownerEligible: false,
-		onReady: () => undefined,
-		onEvent: (raw: unknown) => {
-			if (!raw || typeof raw !== "object") return;
-			const message = raw as { type?: unknown; fromSessionId?: unknown; payload?: unknown };
-			if (message.type !== "message" || typeof message.fromSessionId !== "string") return;
-			const payload = message.payload && typeof message.payload === "object" ? message.payload as { askId?: unknown; message?: unknown; question?: unknown } : {};
-			const text = typeof payload.message === "string" ? payload.message : typeof message.payload === "string" ? message.payload : "";
-			emit({ type: "intercom_ask", askId: typeof payload.askId === "string" ? payload.askId : message.fromSessionId, message: text, question: typeof payload.question === "string" ? payload.question : undefined });
-		},
-	});
-	bus.on?.("intercom:extension-registry-ready", register);
+	let registered = false;
+	let channel: { unregister?: () => void } | undefined;
+	const register = () => {
+		// pi-intercom rejects a duplicate namespace, and it may emit
+		// registry-ready after we have already registered eagerly.
+		if (registered) return;
+		registered = true;
+		const registration: IntercomExtensionRegistration = {
+			namespace: TASKFLOW_WAIT_NAMESPACE,
+			ownerEligible: false,
+			onReady: (readyChannel: { unregister?: () => void }) => { channel = readyChannel; },
+			onEvent: (event: IntercomExtensionEvent) => {
+				const waitEvent = toWaitEvent(event);
+				if (waitEvent) emit(waitEvent);
+			},
+		};
+		bus.emit?.(INTERCOM_REGISTER_EVENT, registration);
+	};
+	bus.on?.(INTERCOM_REGISTRY_READY_EVENT, register);
 	register();
+	if (typeof pi.on === "function") pi.on("session_shutdown", () => {
+		try { channel?.unregister?.(); } catch { /* intercom session already ended */ }
+	});
 }
 
 const waitBrokerByHost = new WeakMap<object, { listeners: Set<(event: TaskflowWaitEvent) => void>; pending: TaskflowWaitEvent[] }>();
