@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -74,6 +74,39 @@ for (const source of ["saved", "inline", "defineFile"] as const) {
 		assert.equal(listFlows(cwd).some((flow) => flow.name === define.name), source === "saved");
 	});
 }
+
+function nestedScriptFlow(defTrusted?: boolean): Taskflow {
+	return {
+		name: "host-launch-nested",
+		phases: [{
+			id: "nested", type: "flow", def: scriptFlow("host-launch-nested-script"),
+			...(defTrusted === undefined ? {} : { defTrusted }),
+			with: { value: "output from nested script" }, final: true,
+		}],
+	};
+}
+
+test("host launch: runs a trusted inline sub-flow without saving either definition", { timeout: 15_000 }, async (t) => {
+	const { cwd, host } = fixture(t);
+	const { runId, child } = await host.launch({ define: nestedScriptFlow(true) });
+	const closed = once(child, "close", { signal: AbortSignal.timeout(12_000) });
+	const [result] = await Promise.all([terminal(host, runId), closed]);
+
+	assert.equal(result.status, "completed", JSON.stringify(result.phases));
+	assert.equal(result.phases.nested?.status, "done");
+	assert.equal(result.phases.nested?.output?.trim(), "output from nested script");
+	assert.deepEqual(readdirSync(join(cwd, ".pi", "taskflows")).filter((entry) => entry.endsWith(".json") || entry === "flows"), []);
+});
+
+test("host launch: rejects an inline sub-flow with a script unless explicitly trusted", async (t) => {
+	const { host } = fixture(t);
+	host.start = () => assert.fail("invalid nested definitions must not spawn");
+	for (const defTrusted of [undefined, false]) {
+		await assert.rejects(host.launch({ define: nestedScriptFlow(defTrusted) }),
+			/Invalid taskflow:[\s\S]*nested[\s\S]*'script' phases .*not allowed in generated flows/);
+	}
+	assert.deepEqual(host.list(), []);
+});
 
 test("host launch: rejects unknown flows, invalid definitions and invalid arguments before spawning", async (t) => {
 	const { host } = fixture(t);
