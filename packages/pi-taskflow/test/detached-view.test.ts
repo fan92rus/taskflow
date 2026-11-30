@@ -81,6 +81,45 @@ test("detached view: renders running → done → terminal result and stops", ()
 	assert.equal(h.messages.length, 1, "no duplicate result after terminal state");
 });
 
+test("detached view: renders detail lines, optional child suffix, safe values, and truncation", () => {
+	const running = state("running", { work: "running" });
+	(running.def.phases[1] as any) = { id: "work", type: "agent", task: "SECRET PROMPT", agent: "executor", model: "provider/model", tools: ["read", "grep"], timeout: 12000 };
+	const h = harness(running);
+	h.view.poll();
+	let lines = h.widgets[0]!.content as string[];
+	assert.equal(lines.at(-2), "phase: detach-view -> work");
+	assert.equal(lines.at(-1), "params: agent=executor model=provider/model tools=read,grep timeout=12000");
+	assert.doesNotMatch(lines.join("\\n"), /SECRET PROMPT/);
+
+	running.flowName = "f".repeat(100);
+	running.phases.work!.loop = { iterations: 3, stop: "maxIterations" };
+	h.view.poll();
+	lines = h.widgets.at(-1)!.content as string[];
+	assert.ok(lines.at(-2)!.endsWith("… -> work [child:work cycle:3]"));
+	assert.ok(lines.at(-2)!.length < 100);
+
+	(running.def.phases[1] as any).tools = Array.from({ length: 100 }, (_, i) => `tool-${i}`);
+	h.view.poll();
+	lines = h.widgets.at(-1)!.content as string[];
+	assert.ok(lines.at(-1)!.length < 120, "the entire tools CSV remains compact");
+	assert.match(lines.at(-1)!, /tools=tool-0,tool-1/);
+	assert.match(lines.at(-1)!, /… timeout=12000$/);
+});
+
+test("detached view: nested active child definition overrides parent parameters", () => {
+	const running = state("running", { work: "running" });
+	(running.def.phases[1] as any) = {
+		id: "work", type: "flow", agent: "parent-agent", model: "parent-model", tools: ["parent-tool"], timeout: 10,
+		def: { name: "nested", phases: [{ id: "child", type: "agent", agent: "child-agent", model: "child-model", tools: ["child-tool"], timeout: 9000 }] },
+	};
+	running.phases.work!.promotedPhases = { child: { id: "child", status: "running" } as any };
+	const h = harness(running);
+	h.view.poll();
+	const lines = h.widgets[0]!.content as string[];
+	assert.equal(lines.at(-2), "phase: detach-view -> child [child:child cycle:-]");
+	assert.equal(lines.at(-1), "params: agent=child-agent model=child-model tools=child-tool timeout=9000");
+});
+
 test("detached view: tolerates load errors and terminalizes after a vanished run", () => {
 	let calls = 0;
 	const missing: any[] = [];

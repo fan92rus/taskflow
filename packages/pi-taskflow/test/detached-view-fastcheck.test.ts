@@ -101,7 +101,7 @@ const SPINNER_GLYPHS = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", 
 
 function assertOracleLines(paint: OraclePaint, lines: string[]): void {
 	const state = paint.state;
-	assert.equal(lines.length, PHASE_IDS.length + 1, "header plus one row per phase");
+	assert.equal(lines.length, PHASE_IDS.length + 1 + (state.status === "running" ? 2 : 0), "header, phase rows, and running details");
 	const header = lines[0]!;
 	const phases = Object.values(state.phases);
 	const done = phases.filter((p) => p.status === "done").length;
@@ -111,6 +111,10 @@ function assertOracleLines(paint: OraclePaint, lines: string[]): void {
 	if (state.status !== "running") {
 		const glyph = state.status === "completed" ? "✓" : state.status === "failed" ? "✗" : state.status === "blocked" ? "⊗" : "‖";
 		assert.ok(header.startsWith(glyph), `terminal header glyph ${glyph}`);
+	}
+	if (state.status === "running") {
+		assert.match(lines.at(-2)!, /^phase: oracle-detach -> .+/);
+		assert.match(lines.at(-1)!, /^params: agent=.+ model=.+ tools=.+ timeout=.+$/);
 	}
 	PHASE_IDS.forEach((id, i) => {
 		const row = lines[i + 1]!;

@@ -54,7 +54,54 @@ function renderKey(state: RunState): string {
 		state.status,
 		Object.values(state.phases).map((p) => [p.id, p.status, p.usage?.input ?? 0, p.usage?.output ?? 0]),
 		state.finalOutput ?? "",
+		state.flowName,
+		state.def.phases,
+		Object.values(state.phases).map((phase) => [phase.loop?.iterations, phase.repeat?.iterations, phase.promotedPhases]),
 	]);
+}
+
+function findPhaseDefinition(root: unknown, id: string | undefined): Record<string, unknown> | undefined {
+	if (!id || !root || typeof root !== "object") return undefined;
+	const seen = new Set<object>();
+	const visit = (value: unknown): Record<string, unknown> | undefined => {
+		if (!value || typeof value !== "object" || seen.has(value)) return undefined;
+		seen.add(value);
+		if (Array.isArray(value)) {
+			for (const item of value) { const found = visit(item); if (found) return found; }
+			return undefined;
+		}
+		const record = value as Record<string, unknown>;
+		if (record.id === id) return record;
+		for (const item of Object.values(record)) { const found = visit(item); if (found) return found; }
+		return undefined;
+	};
+	return visit(root);
+}
+
+const compact = (value: unknown, max = 40): string => {
+	if (typeof value !== "string" && typeof value !== "number") return "-";
+	const text = String(value).replace(/[\r\n]/g, " ");
+	return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+};
+
+function phaseDetails(state: RunState): [string, string] | undefined {
+	const running = Object.values(state.phases).find((phase) => phase.status === "running");
+	if (!running) return [`phase: ${compact(state.flowName)} -> -`, "params: agent=- model=- tools=- timeout=-"];
+	const child = running.promotedPhases
+		? Object.values(running.promotedPhases).find((phase) => phase.status === "running")
+		: Object.values(state.phases).find((phase) => phase.status === "running" && phase.id !== running.id && !state.def.phases.some((definition) => definition.id === phase.id));
+	const definitions = state.def.phases as Array<{ id: string; agent?: unknown; model?: unknown; tools?: unknown; timeout?: unknown }>;
+	const parentDef = definitions.find((phase) => phase.id === running.id);
+	const childDef = definitions.find((phase) => phase.id === child?.id) ?? findPhaseDefinition(state.def, child?.id);
+	const childData = child as (typeof child & { agent?: unknown; model?: unknown; tools?: unknown; timeout?: unknown }) | undefined;
+	const details = child ? { ...parentDef, ...childDef, ...childData } : parentDef;
+	const tools = Array.isArray(details?.tools) ? compact(details.tools.map((tool) => compact(tool, 20)).join(","), 40) : "-";
+	const cycle = running.loop?.iterations ?? running.repeat?.iterations;
+	const suffix = child || cycle !== undefined ? ` [child:${compact(child?.id ?? running.id)} cycle:${compact(cycle ?? "-")}]` : "";
+	return [
+		`phase: ${compact(state.flowName)} -> ${compact(child?.id ?? running.id)}${suffix}`,
+		`params: agent=${compact(details?.agent)} model=${compact(details?.model)} tools=${compact(tools)} timeout=${compact(details?.timeout)}`,
+	];
 }
 
 export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunView {
@@ -107,7 +154,7 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 		const key = renderKey(state);
 		if (key !== lastKey) {
 			lastKey = key;
-			const lines = renderProgress(state, plainTheme).split("\n");
+			const lines = [...renderProgress(state, plainTheme).split("\n"), ...(state.status === "running" ? phaseDetails(state) ?? [] : [])];
 			opts.ui.setWidget(widgetKey(opts.runId), lines);
 			opts.ui.setStatus?.(widgetKey(opts.runId), lines[0]);
 		}
