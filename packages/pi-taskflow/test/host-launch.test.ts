@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { listFlows, saveFlow, type Taskflow } from "taskflow-core";
+import { createTaskflowHost } from "../src/host.ts";
+
+function fixture(t: TestContext) {
+	const cwd = mkdtempSync(join(tmpdir(), "taskflow-host-launch-"));
+	t.after(() => rmSync(cwd, { recursive: true, force: true, maxRetries: 5 }));
+	return { cwd, host: createTaskflowHost({ on() {} } as never, { cwd }) };
+}
+
+function scriptFlow(name: string): Taskflow {
+	return {
+		name,
+		args: { value: { type: "string", required: true } },
+		phases: [{ id: "print", type: "script", run: [process.execPath, "-e", "console.log(process.argv[1])", "{args.value}"], final: true }],
+	};
+}
+
+type Host = ReturnType<typeof createTaskflowHost>;
+
+async function terminal(host: Host, runId: string) {
+	const deadline = Date.now() + 12_000;
+	while (Date.now() < deadline) {
+		const state = host.status(runId);
+		assert.ok(state, "launch must persist a run before returning");
+		if (state.status !== "running") return state;
+		await delay(30);
+	}
+	assert.fail(`run ${runId} did not reach a terminal state`);
+}
+
+for (const source of ["saved", "inline", "defineFile"] as const) {
+	test(`host launch: runs a definition from ${source} to completion`, { timeout: 15_000 }, async (t) => {
+		const { cwd, host } = fixture(t);
+		const define = scriptFlow(`host-launch-${source.toLowerCase()}`);
+		let sourceFile: string | undefined;
+		let request: Parameters<Host["launch"]>[0];
+		if (source === "saved") {
+			({ filePath: sourceFile } = saveFlow(cwd, define));
+			request = { flow: define.name };
+		} else if (source === "defineFile") {
+			sourceFile = join(cwd, "draft.json");
+			writeFileSync(sourceFile, JSON.stringify(define));
+			request = { defineFile: "draft.json" };
+		} else {
+			request = { define };
+		}
+
+		const value = `launch-${source}`;
+		const { runId, state, child } = await host.launch({ ...request, args: { value }, ownership: "detached" });
+		child.ref();
+		// The runner can still be deleting its control files after saving terminal state.
+		const closed = once(child, "close", { signal: AbortSignal.timeout(12_000) });
+		const [result] = await Promise.all([terminal(host, runId), closed]);
+
+		assert.equal(state.runId, runId);
+		assert.equal(state.detached, true);
+		assert.ok(child.pid);
+		assert.equal(state.pid, child.pid);
+		if (sourceFile) {
+			assert.ok(state.flowSourceFile);
+			assert.equal(relative(realpathSync(sourceFile), realpathSync(state.flowSourceFile)), "");
+		} else assert.equal(state.flowSourceFile, undefined);
+		assert.equal(result.status, "completed", JSON.stringify(result.phases));
+		assert.equal(result.phases.print?.status, "done");
+		assert.equal(result.phases.print?.output?.trim(), value);
+		assert.equal(listFlows(cwd).some((flow) => flow.name === define.name), source === "saved");
+	});
+}
+
+test("host launch: rejects unknown flows, invalid definitions and invalid arguments before spawning", async (t) => {
+	const { host } = fixture(t);
+	host.start = () => assert.fail("invalid requests must not spawn");
+	await assert.rejects(host.launch({ flow: "host-launch-missing" }), /Saved flow 'host-launch-missing'/);
+	await assert.rejects(host.launch({ define: "invalid json" }), /not a JSON object/);
+	await assert.rejects(host.launch({ define: scriptFlow("host-launch-bad-args"), args: { value: 123 } }), /Invalid taskflow:[\s\S]*value/);
+	assert.deepEqual(host.list(), []);
+});
+
+test("host launch: rejects a spawn error and records it durably", async (t) => {
+	const { cwd, host } = fixture(t);
+	host.start = () => spawn(join(cwd, "missing-node-executable"));
+	await assert.rejects(host.launch({ define: scriptFlow("host-launch-spawn-error"), args: { value: "unused" } }), /Failed to start detached taskflow:.*ENOENT/);
+	const [run] = host.list();
+	assert.ok(run);
+	assert.equal(run.status, "failed");
+	assert.match(host.status(run.runId)?.phases.__detach__?.error ?? "", /Failed to launch detached runner:.*ENOENT/);
+});
+
+test("host launch: records an early runner exit as a durable failure", async (t) => {
+	const { host } = fixture(t);
+	host.start = () => spawn(process.execPath, ["-e", "process.exit(7)"], { stdio: "ignore", windowsHide: true });
+	const { runId } = await host.launch({ define: scriptFlow("host-launch-crash"), args: { value: "unused" } });
+	const result = await terminal(host, runId);
+	assert.equal(result.status, "failed");
+	assert.match(result.phases.__detach__?.error ?? "", /exited with code 7 before completing/);
+});

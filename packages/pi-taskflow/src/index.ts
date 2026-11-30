@@ -11,7 +11,6 @@
  */
 
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
-import { resolve as resolvePath } from "node:path";
 import { randomUUID } from "node:crypto";
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
@@ -30,8 +29,8 @@ import { Type, type TObject } from "typebox";
 import { type AgentScope, discoverAgents, readSubagentSettings, shouldSyncBuiltinAgentsToProject, syncBuiltinAgentsToProject } from "taskflow-core";
 import { renderRunResult, summarizeRun } from "./render.ts";
 import { DETACHED_RUN_RESULT_TYPE } from "./detached-view.ts";
-import { bindIntercomWaitEvents, createTaskflowHost } from "./host.ts";
-import { createPiSubagentRunner, PI_TASKFLOW_PI_ENTRY_ENV, resolveParentPiCliEntry, runnerModulePath } from "./runner.ts";
+import { bindIntercomWaitEvents, createTaskflowHost, makeRunState, resolveTaskflowDefinition } from "./host.ts";
+import { createPiSubagentRunner } from "./runner.ts";
 import { cleanupRunSessions } from "./session-cleanup.ts";
 import { RunHistoryComponent, type RunHistoryResult } from "./runs-view.ts";
 import { createApprovalRequester } from "./approval-view.ts";
@@ -58,27 +57,23 @@ import {
 	type DirectoryIdentity,
 } from "taskflow-core";
 import { type UsageStats } from "taskflow-core";
-import { resolveArgs, type Taskflow, validateTaskflow, desugar, isShorthand } from "taskflow-core";
+import { type Taskflow, validateTaskflow, desugar, isShorthand } from "taskflow-core";
 import {
 	getFlow,
 	getFlowDiagnosed,
 	listFlows,
 	listRuns,
-	loadRun,
 	loadRunDiagnosed,
-	newRunId,
 	peekRun,
 	type RunState,
 	saveRun,
 	DEFAULT_KEPT_RUNS,
 	DEFAULT_RUN_AGE_DAYS,
 	readDefineFile,
-	readDefineFileWithSource,
 	describeLoadFailure,
 	readMeta,
 	readMetaNextTo,
 	saveFlowWithMeta,
-	bumpReuseInSidecar,
 	deriveMeta,
 	searchLibrary,
 	type LibraryDeps,
@@ -107,14 +102,9 @@ import {
 	isQuiescentApprovalCheckpoint,
 	type ResumeOverrides,
 	cwdBridgeModeFromEnv,
-	directoryIdentity,
 	reconcileResolveOnlyWorkspace,
 	WORKSPACE_RECONCILE_ACKNOWLEDGEMENT,
 	workspaceReconcileAllowedFromEnv,
-	clearDetachedProcessRegistry,
-	DETACHED_CONTROL_VERSION,
-	killProcessTree,
-	terminateDetachedProcessTrees,
 } from "taskflow-core";
 
 interface TaskflowDetails {
@@ -429,35 +419,6 @@ function parseToolReplayOverrides(params: {
 	if (params.thresholds && Object.keys(params.thresholds).length) o.thresholds = params.thresholds;
 	if (params.models && Object.keys(params.models).length) o.models = params.models;
 	return o;
-}
-
-function makeRunState(
-	def: Taskflow,
-	args: Record<string, unknown>,
-	cwd: string,
-	flowSourceFile?: string,
-	flowSourceDirIdentity?: DirectoryIdentity,
-): RunState {
-	const info = getBuildInfo();
-	return {
-		runId: newRunId(def.name),
-		flowName: def.name,
-		def,
-		args,
-		status: "running",
-		phases: {},
-		createdAt: Date.now(),
-		updatedAt: Date.now(),
-		cwd,
-		flowSourceFile,
-		flowSourceDirIdentity,
-		invocationRootSnapshot: directoryIdentity(cwd),
-		// Dogfood build identity: stamp every new run for diagnostics/audit.
-		host: "pi",
-		packageVersion: info.packageVersion,
-		gitCommit: info.gitCommit,
-		schemaVersion: info.schemaVersion,
-	};
 }
 
 /** Resolve the run-wide default cache scope from the incremental flags. The
@@ -1324,84 +1285,28 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
-			// resolve the definition: inline `define` / shorthand (single|parallel|chain), else saved `name`.
-			let def: Taskflow | undefined;
-			let flowSourceFile: string | undefined;
-			let flowSourceDirIdentity: DirectoryIdentity | undefined;
-
-			// Auto-parse string `define` — LLMs sometimes pass a JSON string
-			// instead of a parsed object. safeParse handles markdown fences too.
-			// `defineFile` lets verify/run share ONE on-disk draft (e.g. in /tmp).
-			let resolvedDefine: unknown = params.define;
-			if (resolvedDefine === undefined && typeof params.defineFile === "string" && params.defineFile.trim()) {
-				const defineFilePath = resolvePath(ctx.cwd, params.defineFile);
-				const fromFile = readDefineFileWithSource(defineFilePath);
-				if (!fromFile.ok) return errorResult(action, describeLoadFailure(fromFile, "defineFile"));
-				resolvedDefine = fromFile.value.value;
-				flowSourceFile = fromFile.value.filePath;
-				flowSourceDirIdentity = fromFile.value.sourceDirIdentity;
-			}
-			if (typeof resolvedDefine === "string") {
-				const parsed = safeParse(resolvedDefine);
-				if (parsed && typeof parsed === "object") {
-					resolvedDefine = parsed;
-				} else {
-					return errorResult(
-						action,
-						`'define' was passed as a string, not a JSON object. Pass it as a proper object, e.g.:\n` +
-							`define: {"name":"my-flow","phases":[{"id":"step1","task":"do something"}]}`,
-					);
-				}
-			}
-
-			// A shorthand spec can come from `define` (no phases) or top-level params.
-			const shorthandSpec: unknown =
-				resolvedDefine ??
-				(params.chain
+			const source = {
+				flow: params.name,
+				define: params.define,
+				defineFile: params.defineFile,
+				shorthand: params.chain
 					? { chain: params.chain, name: params.name, cwd: params.cwd }
 					: params.tasks
 						? { tasks: params.tasks, name: params.name, cwd: params.cwd }
 						: params.task
 							? { task: params.task, agent: params.agent, name: params.name, context: params.context, contextLimit: params.contextLimit, cwd: params.cwd }
-							: undefined);
+							: undefined,
+			};
 
-			if (shorthandSpec !== undefined) {
-				let candidate: unknown = shorthandSpec;
-				if (isShorthand(candidate)) {
-					try {
-						candidate = desugar(candidate);
-					} catch (e) {
-						return errorResult(action, `Invalid shorthand: ${e instanceof Error ? e.message : String(e)}`);
-					}
+			// Save (and the retired run mode) resolve the definition without launching.
+			if (action === "save" || params.detach !== true) {
+				let def: Taskflow;
+				try { ({ def } = resolveTaskflowDefinition(ctx.cwd, source)); } catch (error) {
+					return errorResult(action, error instanceof Error ? error.message : String(error));
 				}
-				const v = validateTaskflow(candidate);
-				if (!v.ok) return errorResult(action, `Invalid taskflow:\n- ${v.errors.join("\n- ")}`);
-				def = candidate as Taskflow;
-			} else if (params.name) {
-				const savedR = getFlowDiagnosed(ctx.cwd, params.name);
-				if (!savedR.ok) {
-					const hint = savedR.reason === "missing"
-						? (() => { const available = listFlows(ctx.cwd); return available.length ? ` Available flows: ${available.map((f) => f.name).join(", ")}.` : " No saved flows found. Use action=save to create one, or pass 'define' for an inline flow."; })()
-						: "";
-					return errorResult(action, `${describeLoadFailure(savedR, `Saved flow '${params.name}'`)}.${hint}`);
+				if (params.detach !== true && action !== "save") {
+					return errorResult(action, 'Synchronous taskflow runs are retired. Set detach:true to run this taskflow in the background.');
 				}
-				def = savedR.value.def;
-				flowSourceFile = savedR.value.filePath;
-				flowSourceDirIdentity = savedR.value.sourceDirIdentity;
-			}
-			if (!def)
-				return errorResult(
-					action,
-					`No taskflow definition provided. Use one of:\n` +
-						`- define: {"name":"...","phases":[...]} (inline DSL object)\n` +
-						`- task: "..." (shorthand single agent)\n` +
-						`- tasks: [{"task":"..."},...] (shorthand parallel)\n` +
-						`- chain: [{"task":"..."},...] (shorthand sequential)\n` +
-						`- name: "saved-flow-name" (run a previously saved flow)`,
-				);
-
-			// save
-			if (action === "save") {
 				const v = validateTaskflow(def);
 				if (!v.ok) return errorResult(action, `Invalid taskflow:\n- ${v.errors.join("\n- ")}`);
 				const scope = params.scope ?? "project";
@@ -1421,10 +1326,10 @@ export default function (pi: ExtensionAPI) {
 				pi.registerCommand(`tf:${def.name}`, {
 					description: def.description || `Run taskflow '${def.name}'`,
 					handler: async (args, cmdCtx) => {
-						const parsed = parseArgsString(args, def!);
+						const parsed = parseArgsString(args, def);
 						if (cmdCtx.isIdle())
 							pi.sendUserMessage(
-								`Run the saved taskflow "${def!.name}" using the taskflow tool with action="run", name="${def!.name}", args=${JSON.stringify(parsed)}.`,
+								`Run the saved taskflow "${def.name}" using the taskflow tool with action="run", name="${def.name}", args=${JSON.stringify(parsed)}.`,
 							);
 					},
 				});
@@ -1437,232 +1342,21 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
-			// run
-			if (params.detach !== true) {
-				return errorResult(action, 'Synchronous taskflow runs are retired. Set detach:true to run this taskflow in the background.');
-			}
-			// Auto-parse string args — LLMs sometimes pass a JSON string.
-			let resolvedArgs: Record<string, unknown> | undefined;
-			if (typeof params.args === "string") {
-				const parsed = safeParse(params.args);
-				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-					resolvedArgs = parsed as Record<string, unknown>;
-				}
-			} else if (params.args && typeof params.args === "object") {
-				resolvedArgs = params.args as Record<string, unknown>;
-			}
-			const args = resolveArgs(def, resolvedArgs);
-			// Resolve `flow{use}` children through the store so pre-run validation
-			// checks real child effects when the saved flow exists (runtime remains
-			// the authoritative gate for names the store cannot resolve).
-			const v = validateTaskflow(def, { args, cwd: ctx.cwd, resolveFlow: (name: string) => getFlow(ctx.cwd, name)?.def });
-			if (!v.ok) return errorResult(action, `Invalid taskflow:\n- ${v.errors.join("\n- ")}`);
-			for (const w of v.warnings) {
-				console.warn(`[taskflow:${def.name}] ${w}`);
-			}
-			// Detached (background) execution: spawn a child process and return immediately.
-			if (params.detach) {
-				const state = makeRunState(def, args, ctx.cwd, flowSourceFile, flowSourceDirIdentity);
-				state.detached = true;
-				state.detachedStartedAt = Date.now();
-				state.detachedControlVersion = DETACHED_CONTROL_VERSION;
-				state.detachedInstanceId = (await import("node:crypto")).randomUUID();
-				const detachedSettings = readSubagentSettings();
-				state.detachedRetention = {
-					maxKeep: detachedSettings.taskflow.maxKeptRuns,
-					maxAgeDays: detachedSettings.taskflow.maxRunAgeDays,
+			try {
+				const { runId, state, child } = await createTaskflowHost(pi, { cwd: ctx.cwd }).launch({
+					...source,
+					args: params.args,
+					attachUi: ctx.ui,
+					incremental: params.incremental,
+					reusedFromSearch: params.reusedFromSearch,
+				});
+				return {
+					content: [{ type: "text", text: `Taskflow '${state.flowName}' started in background (pid: ${child.pid}). Run id: ${runId}` }],
+					details: { action, state, message: runId } satisfies TaskflowDetails,
 				};
-				const detachedScope: AgentScope = def.agentScope ?? "user";
-				const detachedAgents = discoverAgents(
-					ctx.cwd,
-					detachedScope,
-					detachedSettings.modelRoles,
-					detachedSettings.taskflow,
-				).agents;
-				// Serialize context for the detached runner script.
-				const { chmodSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
-				const os = await import("node:os");
-				const path = await import("node:path");
-				let tmpDir: string | undefined;
-				let spawnedChild: ReturnType<ReturnType<typeof createTaskflowHost>["start"]> | undefined;
-				try {
-					tmpDir = mkdtempSync(path.join(os.tmpdir(), "taskflow-detach-"));
-					const launchTempDir = tmpDir;
-					chmodSync(launchTempDir, 0o700);
-					const tmpFile = path.join(launchTempDir, "context.json");
-					const startFile = path.join(launchTempDir, "start");
-					// The runner module path is SELF-REPORTED by runner.ts (import.meta.url):
-					// src/runner.ts in dev, dist/runner.js in the compiled package. Do NOT
-					// switch this to resolving the relative "./runner" specifier with a .ts
-					// suffix at this call site — tsc's `rewriteRelativeImportExtensions`
-					// only rewrites static import statements, not string args of
-					// import.meta.resolve, so the compiled build would point at a
-					// non-existent dist .ts file and every detached phase would fail with
-					// "No subagent runner injected" (regression: detached-spawn.test.ts).
-					const runnerModule = runnerModulePath();
-					writeFileSync(
-						tmpFile,
-						JSON.stringify({
-							runId: state.runId,
-							defName: def.name,
-							args,
-							cwd: ctx.cwd,
-							runnerModule,
-							runnerFactoryExport: "createPiSubagentRunner",
-							runnerConfig: detachedSettings.taskflow.piChild,
-							waitForStart: true,
-							incremental: params.incremental === true,
-							reusedSavedName:
-								params.reusedFromSearch === true && typeof params.name === "string" && params.name.trim()
-									? params.name.trim()
-									: undefined,
-							agents: detachedAgents,
-							globalThinking: detachedSettings.globalThinking,
-							agentScope: detachedScope,
-							maxKeptRuns: detachedSettings.taskflow.maxKeptRuns,
-							maxRunAgeDays: detachedSettings.taskflow.maxRunAgeDays,
-							detachedInstanceId: state.detachedInstanceId,
-						}),
-						{ encoding: "utf-8", flag: "wx", mode: 0o600 },
-					);
-
-					// detached-runner lives in taskflow-core (spawn-only entry). Resolve it
-					// from the installed package so it works under workspaces and when
-					// pi-taskflow is installed from npm. NOTE: the specifier is given WITHOUT
-					// the `.js` suffix — taskflow-core's `"./*"` export rewrites `<x>` to
-					// `dist/<x>.js`, so passing `detached-runner.js` here would resolve to
-					// `dist/detached-runner.js.js` (ENOENT). The runner is precompiled to
-					// `.js`, so no `--experimental-strip-types` flag is needed (Node refuses
-					// to strip `.ts` under node_modules, which is exactly why we ship JS).
-					const runnerScript = (await import("node:url")).fileURLToPath(
-						import.meta.resolve("taskflow-core/detached-runner"),
-					);
-					// Persist only after all pre-spawn preparation succeeds. The start
-					// gate still prevents the child from racing the later pid update.
-					saveRun(state, state.detachedRetention);
-					// A genuinely detached process must not retain a stdio pipe owned by Pi:
-					// that pipe couples its lifetime back to the host session. The child
-					// persists import/runtime failures on __detach__, while this parent still
-					// records spawn/early-exit failures below.
-					const childEnv: NodeJS.ProcessEnv = { ...process.env, TASKFLOW_DETACHED_RUNNER: "1" };
-					const parentPiEntry = resolveParentPiCliEntry();
-					if (parentPiEntry) childEnv[PI_TASKFLOW_PI_ENTRY_ENV] = parentPiEntry;
-					// The host facade owns this spawn (detached: true, windowsHide: true):
-					// spawn(process.execPath, [runnerScript, tmpFile], { detached: true, windowsHide: true });
-					const child = createTaskflowHost(pi, { cwd: ctx.cwd }).start(runnerScript, tmpFile, childEnv);
-					spawnedChild = child;
-					// Race-safe crash guard: if the child dies before reaching a terminal
-					// state, mark the run failed so it is never stuck at "running" forever.
-					// Guarded by pid + status so we never clobber a genuine terminal state
-					// the runner may have persisted between spawn and this callback.
-					const markFailedOnEarlyExit = (exitCode: number | null) => {
-						try { rmSync(launchTempDir, { recursive: true, force: true }); } catch { /* child consumed it */ }
-						if (exitCode === 0) return; // clean exit — runner persists its own state
-						try {
-							const cur = loadRun(ctx.cwd, state.runId);
-							if (cur && cur.status === "running" && cur.pid === child.pid) {
-								if (cur.detachedInstanceId) {
-									terminateDetachedProcessTrees(cur.cwd, cur.runId, cur.detachedInstanceId);
-									clearDetachedProcessRegistry(cur.cwd, cur.runId, cur.detachedInstanceId);
-								}
-								cur.status = "failed";
-								// Record the crash reason in a synthetic phase so it is persisted,
-								// pollable, and debuggable (RunState has no run-level error field).
-								cur.phases["__detach__"] = {
-									id: "__detach__",
-									status: "failed",
-									endedAt: Date.now(),
-									error: `Detached runner exited with code ${exitCode} before completing.`,
-								};
-								saveRun(cur, {
-									maxKeep: detachedSettings.taskflow.maxKeptRuns,
-									maxAgeDays: detachedSettings.taskflow.maxRunAgeDays,
-								});
-							}
-						} catch { /* best-effort: never let a handler throw */ }
-					};
-					child.on("exit", markFailedOnEarlyExit);
-					child.on("error", (err) => {
-						try { rmSync(launchTempDir, { recursive: true, force: true }); } catch { /* best-effort */ }
-						try {
-							const cur = loadRun(ctx.cwd, state.runId);
-							if (cur && cur.status === "running") {
-								cur.status = "failed";
-								cur.phases["__detach__"] = {
-									id: "__detach__",
-									status: "failed",
-									endedAt: Date.now(),
-									error: `Failed to spawn detached runner: ${err.message}`,
-								};
-								saveRun(cur, {
-									maxKeep: detachedSettings.taskflow.maxKeptRuns,
-									maxAgeDays: detachedSettings.taskflow.maxRunAgeDays,
-								});
-							}
-						} catch { /* best-effort */ }
-					});
-
-					state.pid = child.pid ?? undefined;
-					saveRun(state, {
-						maxKeep: detachedSettings.taskflow.maxKeptRuns,
-						maxAgeDays: detachedSettings.taskflow.maxRunAgeDays,
-					});
-					writeFileSync(startFile, "start\n", { encoding: "utf-8", flag: "wx", mode: 0o600 });
-
-					// Like detached subagents, keep a live TUI surface for this background
-					// run and post one rendered result when it terminates.
-					createTaskflowHost(pi, { cwd: ctx.cwd }).attach(state.runId, ctx.ui);
-
-					return {
-						content: [{ type: "text", text: `Taskflow '${def.name}' started in background (pid: ${child.pid}). Run id: ${state.runId}` }],
-						details: { action, state, message: state.runId } satisfies TaskflowDetails,
-					};
-				} catch (error) {
-					if (spawnedChild?.pid) killProcessTree(spawnedChild.pid, "SIGKILL", spawnedChild);
-					if (tmpDir) {
-						try { rmSync(tmpDir, { recursive: true, force: true }); } catch { /* best-effort */ }
-					}
-					const message = error instanceof Error ? error.message : String(error);
-					state.status = "failed";
-					state.phases["__detach__"] = {
-						id: "__detach__",
-						status: "failed",
-						endedAt: Date.now(),
-						error: `Failed to launch detached runner: ${message}`.slice(0, 2_000),
-					};
-					try { saveRun(state, state.detachedRetention); } catch { /* preserve launch cause */ }
-					return errorResult(action, `Failed to start detached taskflow: ${message}`);
-				}
+			} catch (error) {
+				return errorResult(action, error instanceof Error ? error.message : String(error));
 			}
-
-			const result = await runFlow(
-				def,
-				args,
-				ctx,
-				signal,
-				onUpdate as any,
-				undefined,
-				params.incremental as boolean | undefined,
-				flowSourceFile,
-				flowSourceDirIdentity,
-			);
-			// RFC library reuse flywheel: if this run was chosen because of a prior
-			// action=search (reusedFromSearch=true), bump the flow's reuseCount. We
-			// only bump for run-by-name of a SAVED flow (not inline define). Failures
-			// here must never replace the run's outcome (safeEmit principle).
-			if (result.ok && params.reusedFromSearch === true && typeof params.name === "string" && params.name.trim()) {
-				try {
-					bumpReuseInSidecar(ctx.cwd, params.name);
-				} catch {
-					/* fail-open: reuse bookkeeping is best-effort */
-				}
-			}
-			// Surface the validation warnings in the tool result so the model
-			// can acknowledge or fix them, and the user sees them in the chat.
-			if (v.warnings.length) {
-				result.finalOutput = `${result.finalOutput}\n\nWarnings:\n- ${v.warnings.join("\n- ")}`;
-			}
-			return finalResult(action, result);
 		},
 
 		renderCall(args, theme) {
@@ -2406,20 +2100,6 @@ function formatCacheReport(state: RunState, _totalUsage: UsageStats): string {
 	if (r.savedUSD > 0) parts.push(`~$${r.savedUSD.toFixed(4)} of re-execution avoided`);
 	if (r.reusedCrossRun > 0) parts.push(`${r.reusedCrossRun} from cross-run cache`);
 	return parts.join(" · ");
-}
-
-function finalResult(action: string, result: RuntimeResult): ToolResult {
-	// Label only when the core identified the phase whose output is actually
-	// present. Never fall back to the designated final phase for `(no output)`.
-	const sourceLabel = result.outputSourcePhaseId ? `--- ${result.outputSourcePhaseId} ---\n` : "";
-	const header = result.ok
-		? `Taskflow '${result.state.flowName}' completed (${summarizeRun(result.state)}). Run id: ${result.state.runId}`
-		: `Taskflow '${result.state.flowName}' ${result.state.status} (${summarizeRun(result.state)}). Run id: ${result.state.runId} — resume with action=resume.`;
-	return {
-		content: [{ type: "text", text: `${header}\n\n${sourceLabel}${result.finalOutput}` }],
-		details: { action, state: result.state, finalOutput: result.finalOutput, outputSourcePhaseId: result.outputSourcePhaseId, cacheReport: formatCacheReport(result.state, result.totalUsage) },
-		isError: !result.ok,
-	};
 }
 
 /** Parse a CLI-ish arg string into an args object. Accepts JSON or key=value pairs. */

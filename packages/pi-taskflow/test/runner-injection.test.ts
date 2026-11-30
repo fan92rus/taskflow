@@ -18,6 +18,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 
 const SRC = readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8");
+const HOST_SRC = readFileSync(new URL("../src/host.ts", import.meta.url), "utf-8");
 const TEST_DIR = new URL("./", import.meta.url);
 
 /**
@@ -80,11 +81,12 @@ test("regression: the detached context file carries a runnerModule (runner injec
 	// The detached path injects the runner indirectly: the host serializes a
 	// runnerModule into the context file, which the child dynamically imports.
 	// Accept either the shorthand (`runnerModule,`) or key (`runnerModule:`) form.
-	assert.ok(/\brunnerModule\b[,:]/.test(SRC), "detached context must carry runnerModule");
-	assert.match(SRC, /runnerFactoryExport:\s*"createPiSubagentRunner"/, "detached context must name the host-authorized Pi runner factory");
+	assert.match(HOST_SRC, /runnerModule:\s*runnerModulePath\(\)/, "detached context must carry the host runner path");
+	assert.match(HOST_SRC, /runnerFactoryExport:\s*"createPiSubagentRunner"/, "detached context must name the host-authorized Pi runner factory");
+	assert.match(HOST_SRC, /const \{ piChild, [^}\n]* \} = detachedSettings\.taskflow/);
 	assert.match(
-		SRC,
-		/runnerConfig:\s*(?:readSubagentSettings\(\)|detachedSettings)\.taskflow\.piChild/,
+		HOST_SRC,
+		/runnerConfig:\s*piChild/,
 		"detached context must carry the normalized Pi child profile snapshot",
 	);
 });
@@ -94,27 +96,29 @@ test("regression: createPiSubagentRunner is imported into index.ts (the injected
 });
 
 test("regression: detached context preserves invocation-level cache and reuse semantics", () => {
-	assert.match(SRC, /incremental:\s*params\.incremental\s*===\s*true/, "detached context must carry the incremental invocation override");
-	assert.match(SRC, /reusedSavedName:\s*[\s\S]{0,240}params\.reusedFromSearch\s*===\s*true/, "detached context must carry the reuse attribution only for an authorized search selection");
+	assert.match(HOST_SRC, /incremental:\s*request\.incremental\s*===\s*true/, "detached context must carry the incremental invocation override");
+	assert.match(HOST_SRC, /reusedSavedName:\s*request\.reusedFromSearch\s*===\s*true/, "detached context must carry the reuse attribution only for an authorized search selection");
 });
 
 test("regression: Pi background runner has no host-owned stdio pipe", () => {
 	assert.match(
-		SRC,
+		HOST_SRC,
 		/spawn\(process\.execPath,[\s\S]{0,400}detached:\s*true,[\s\S]{0,120}stdio:\s*"ignore"/,
 		"a durable detached runner must not retain a Pi-owned stdout/stderr pipe",
 	);
 });
 
 test("regression: Pi background launch rolls back post-spawn failures", () => {
+	assert.match(HOST_SRC, /const cleanup = \(\) => \{[\s\S]{0,160}rmSync\(tempDir, \{ recursive: true, force: true \}\)/);
 	assert.match(
-		SRC,
-		/catch \(error\) \{[\s\S]{0,200}killProcessTree\(spawnedChild\.pid,[\s\S]{0,240}rmSync\(tmpDir/,
+		HOST_SRC,
+		/catch \(error\) \{[\s\S]{0,200}killProcessTree\(spawnedChild\.pid,[\s\S]{0,120}cleanup\(\)/,
 		"post-spawn failures must reap the detached worker and remove its private launch context",
 	);
+	assert.match(HOST_SRC, /const fail = \(current: RunState, message: string\) => \{[\s\S]{0,350}saveRun\(current, retention\)/);
 	assert.match(
-		SRC,
-		/error: `Failed to launch detached runner:[\s\S]{0,300}saveRun\(state, state\.detachedRetention\)/,
+		HOST_SRC,
+		/fail\(state, `Failed to launch detached runner: \$\{message\}`\)/,
 		"launch rollback must persist the original failure on the durable run",
 	);
 });
