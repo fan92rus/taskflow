@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { saveRun, type RunState } from "taskflow-core";
 import { bindIntercomWaitEvents, createTaskflowHost } from "../src/host.ts";
 
 const pi = { on() {} } as never;
@@ -37,4 +41,51 @@ test("terminal run event wakes with failure diagnostics", async () => {
 	const waiting = host.waitForEvent();
 	host.emitWaitEvent({ type: "run_terminal", runId: "run-1", status: "failed", error: "phase failed", diagnostics: ["Error: phase failed"] });
 	assert.deepEqual(await waiting, { type: "run_terminal", runId: "run-1", status: "failed", error: "phase failed", diagnostics: ["Error: phase failed"] });
+});
+
+test("terminal detached run wakes the owner agent once, not secondary attachments", async () => {
+	const cwd = mkdtempSync(join(tmpdir(), "taskflow-wake-"));
+	try {
+		const runId = "wake-run";
+		const state: RunState = {
+			runId,
+			flowName: "wake-flow",
+			def: { name: "wake-flow", phases: [{ id: "work", type: "script", run: "true" }] },
+			args: {},
+			status: "failed",
+			phases: { work: { id: "work", status: "failed", error: "boom", output: "first diagnostic\nsecond diagnostic" } },
+			createdAt: 1,
+			updatedAt: 2,
+			cwd,
+		};
+		saveRun(state);
+
+		const userMessages: string[] = [];
+		const customMessages: unknown[] = [];
+		const hostPi = {
+			on() {},
+			sendMessage: (message: unknown) => customMessages.push(message),
+			sendUserMessage: (content: string) => userMessages.push(content),
+		} as never;
+		const ui = { setWidget() {}, setStatus() {} };
+		const host = createTaskflowHost(hostPi, { cwd });
+		host.attach(runId, ui);
+		host.attach(runId, ui);
+
+		assert.equal(userMessages.length, 1, "only the owner attachment wakes the agent");
+		assert.match(userMessages[0]!, /wake-run/);
+		assert.match(userMessages[0]!, /status=failed/);
+		assert.match(userMessages[0]!, /failedPhase=work/);
+		assert.match(userMessages[0]!, /first diagnostic/);
+		assert.equal(customMessages.length, 1, "the custom result message is not duplicated either");
+
+		const event = await host.waitForEvent(100);
+		assert.equal(event?.type, "run_terminal");
+		if (event?.type === "run_terminal") {
+			assert.equal(event.status, "failed");
+			assert.equal(event.error, "boom");
+		}
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
 });
