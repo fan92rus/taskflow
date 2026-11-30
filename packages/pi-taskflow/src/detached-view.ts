@@ -22,6 +22,8 @@ const plainTheme: any = { fg: (_c: string, s: string) => s, bold: (s: string) =>
 /** Structural surfaces — enough for the real ExtensionAPI/UI and for tests. */
 export interface DetachedViewPi {
 	sendMessage(message: unknown, options?: unknown): unknown;
+	/** A real user message starts/queues an agent turn; unlike sendMessage(). */
+	sendUserMessage?(content: string, options?: unknown): unknown;
 }
 export interface DetachedViewUi {
 	setWidget(key: string, content: unknown): void;
@@ -138,6 +140,14 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 				content: [{ type: "text", text }],
 				details: { state, finalOutput: state?.finalOutput ?? "", runId: opts.runId },
 			}, { triggerTurn: false });
+			// The custom message is machine-visible but does not force a turn.
+			// A real user message wakes the owner agent with actionable details.
+			// deliverAs is required when the agent is still streaming.
+			const stopReason = status === "completed" ? "end" : status === "aborted" ? "aborted" : failedPhase?.timedOut ? "timeout" : "error";
+			opts.pi.sendUserMessage?.(
+				`${text}\nstatus=${status} stopReason=${stopReason}${failedPhase ? ` failedPhase=${failedPhase.id}` : ""}`,
+				{ deliverAs: "followUp" },
+			);
 		}
 		opts.ui.setWidget(widgetKey(opts.runId), undefined);
 		opts.ui.setStatus?.(widgetKey(opts.runId), undefined);

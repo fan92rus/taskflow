@@ -37,9 +37,13 @@ function harness(initial: RunState | null, sequence: (RunState | null)[] = []) {
 	const widgets: Array<{ key: string; content: unknown }> = [];
 	const statuses: Array<{ key: string; text: string | undefined }> = [];
 	const messages: any[] = [];
+	const userMessages: Array<{ content: string; options?: unknown }> = [];
 	const queue = [...sequence];
 	const view = createDetachedRunView({
-		pi: { sendMessage: (message: unknown, options?: unknown) => messages.push({ message, options }) },
+		pi: {
+			sendMessage: (message: unknown, options?: unknown) => messages.push({ message, options }),
+			sendUserMessage: (content: string, options?: unknown) => userMessages.push({ content, options }),
+		},
 		ui: {
 			setWidget: (key: string, content: unknown) => widgets.push({ key, content }),
 			setStatus: (key: string, text: string | undefined) => statuses.push({ key, text }),
@@ -48,7 +52,7 @@ function harness(initial: RunState | null, sequence: (RunState | null)[] = []) {
 		runId: "view-run",
 		load: () => queue.length ? queue.shift()! : initial,
 	});
-	return { view, widgets, statuses, messages };
+	return { view, widgets, statuses, messages, userMessages };
 }
 
 test("detached view: renders running → done → terminal result and stops", () => {
@@ -73,12 +77,60 @@ test("detached view: renders running → done → terminal result and stops", ()
 	assert.equal((posted.message as any).details.state.status, "completed");
 	assert.equal((posted.message as any).details.finalOutput, "RESULT OK");
 	assert.deepEqual(posted.options, { triggerTurn: false });
+	assert.equal(h.userMessages.length, 1, "terminal state also wakes the owner agent exactly once");
+	assert.match(h.userMessages[0]!.content, /view-run/, "wakeup names the run");
+	assert.match(h.userMessages[0]!.content, /status=completed/, "wakeup carries the normalized status");
 	assert.equal(h.widgets.at(-1)!.content, undefined, "widget is cleared on completion");
 	assert.equal(h.statuses.at(-1)!.text, undefined, "footer status is cleared on completion");
 	assert.equal(h.view.finished, true);
 
 	h.view.poll();
 	assert.equal(h.messages.length, 1, "no duplicate result after terminal state");
+	assert.equal(h.userMessages.length, 1, "no duplicate agent wakeup after terminal state");
+});
+
+test("detached view: terminal wakeup carries the failed phase, stop reason and first diagnostics", () => {
+	const failed = state("failed", { prepare: "done", work: "failed" });
+	failed.phases.work!.error = "subagent stopped: rate limit";
+	failed.phases.work!.output = "first diagnostic\nsecond diagnostic\nthird diagnostic\nfourth diagnostic";
+	const h = harness(failed);
+	h.view.poll();
+
+	assert.equal(h.messages.length, 1, "the machine-visible custom message is still posted");
+	assert.equal((h.messages[0]!.message as any).customType, DETACHED_RUN_RESULT_TYPE);
+	assert.deepEqual(h.messages[0]!.options, { triggerTurn: false }, "custom message options stay unchanged");
+	assert.equal(h.userMessages.length, 1, "exactly one agent wakeup per owner");
+	const wakeup = h.userMessages[0]!.content;
+	assert.match(wakeup, /view-run/, "wakeup names the run id");
+	assert.match(wakeup, /status=failed/, "wakeup carries the terminal status");
+	assert.match(wakeup, /stopReason=error/, "wakeup carries the failure stop reason");
+	assert.match(wakeup, /failedPhase=work/, "wakeup names the failed phase");
+	assert.match(wakeup, /Phase: work/);
+	assert.match(wakeup, /subagent stopped: rate limit/, "wakeup carries the error");
+	assert.match(wakeup, /first diagnostic\nsecond diagnostic/, "wakeup carries the first diagnostic lines");
+	assert.doesNotMatch(wakeup, /fourth diagnostic/, "diagnostics stay compact");
+	assert.deepEqual(h.userMessages[0]!.options, { deliverAs: "followUp" });
+});
+
+test("detached view: secondary watcher posts neither result nor agent wakeup", () => {
+	const messages: any[] = [];
+	const userMessages: any[] = [];
+	const view = createDetachedRunView({
+		pi: {
+			sendMessage: (message: unknown) => messages.push(message),
+			sendUserMessage: (content: string) => userMessages.push(content),
+		},
+		ui: { setWidget: () => {} },
+		cwd: "/tmp",
+		runId: "view-run",
+		load: () => state("completed", { work: "done" }),
+		emitResult: false,
+	});
+	view.poll();
+	view.poll();
+	assert.equal(messages.length, 0, "no duplicate custom result for a secondary watcher");
+	assert.equal(userMessages.length, 0, "no duplicate agent wakeup for a secondary watcher");
+	assert.equal(view.finished, true);
 });
 
 test("detached view: renders detail lines, optional child suffix, safe values, and truncation", () => {
