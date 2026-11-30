@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import {
 	clearDetachedProcessRegistry, desugar, describeLoadFailure, DETACHED_CONTROL_VERSION,
 	directoryIdentity, discoverAgents, getBuildInfo, getFlow, getFlowDiagnosed, isShorthand,
-	killProcessTree, listFlows, listRuns, loadRun, newRunId, readDefineFileWithSource,
+	killProcessTree, listFlows, listRuns, loadRun, MAX_DYNAMIC_NESTING, newRunId, readDefineFileWithSource,
 	readSubagentSettings, requestDetachedCancel, resolveArgs, safeParse, saveRun,
 	terminateDetachedProcessTrees, validateTaskflow, type DirectoryIdentity, type RunState, type Taskflow,
 } from "taskflow-core";
@@ -113,6 +113,33 @@ export function resolveTaskflowDefinition(cwd: string, source: TaskflowDefinitio
 		`- tasks: [{"task":"..."},...] (shorthand parallel)\n` +
 		`- chain: [{"task":"..."},...] (shorthand sequential)\n` +
 		`- name: "saved-flow-name" (run a previously saved flow)`);
+}
+
+/** Check static inline sub-flows before handing the run to detached execution.
+ * Interpolated string defs still resolve and validate in the runtime. */
+function validateInlineSubflows(def: Taskflow, parents: string[] = []): void {
+	if (parents.length >= MAX_DYNAMIC_NESTING) return; // Runtime does not execute deeper inline defs.
+	for (const phase of def.phases) {
+		const raw = phase.def;
+		if (phase.type !== "flow" || raw === undefined || typeof raw === "string") continue;
+		const path = [...parents, phase.id];
+		const label = `Inline sub-flow '${path.join(" / ")}'`;
+		const child: Partial<Taskflow> | null = Array.isArray(raw) ? { phases: raw } : raw as Partial<Taskflow> | null;
+		if (!child || typeof child !== "object" || !Array.isArray(child.phases)) {
+			throw new Error(`Invalid taskflow:\n- ${label}: expected a Taskflow or phases array`);
+		}
+		if (!child.phases.length) continue; // An empty inline plan is a valid no-op.
+		const wrapped: Taskflow = {
+			...child,
+			name: typeof child.name === "string" && child.name ? child.name : `${phase.id}-inline`,
+			phases: child.phases,
+		};
+		const validation = validateTaskflow(wrapped, { dynamic: true, trustedDynamic: phase.defTrusted === true });
+		if (!validation.ok) {
+			throw new Error(`Invalid taskflow:\n- ${label}: ${validation.errors.join("; ")}`);
+		}
+		validateInlineSubflows(wrapped, path);
+	}
 }
 
 export function makeRunState(
@@ -246,6 +273,7 @@ export function createTaskflowHost(pi: ExtensionAPI, opts: TaskflowHostOptions =
 				? provided as Record<string, unknown> : undefined);
 			const validation = validateTaskflow(def, { args, cwd, resolveFlow: (name) => getFlow(cwd, name)?.def });
 			if (!validation.ok) throw new Error(`Invalid taskflow:\n- ${validation.errors.join("\n- ")}`);
+			if (request.define != null) validateInlineSubflows(def);
 			for (const warning of validation.warnings) console.warn(`[taskflow:${def.name}] ${warning}`);
 
 			const state = makeRunState(def, args, cwd, filePath, sourceDirIdentity);
