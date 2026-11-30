@@ -22,7 +22,7 @@ import { test } from "node:test";
 import { loadRun, newRunId, saveRun, type RunState } from "taskflow-core";
 import type { Taskflow } from "taskflow-core";
 
-// The exact specifier the host uses in packages/pi-taskflow/src/index.ts.
+// The exact specifier the host uses in packages/pi-taskflow/src/host.ts.
 // MUST be given WITHOUT the `.js` suffix, or the `"./*"` export rewrites it to
 // `dist/<name>.js.js` (the bug). This constant mirrors the production call site
 // so a future edit that reintroduces the suffix is caught here.
@@ -33,8 +33,8 @@ const DETACHED_RUNNER_SPECIFIER = "taskflow-core/detached-runner";
 // ---------------------------------------------------------------------------
 
 test("detached spawn hides the Windows console window", () => {
-	const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
-	const marker = "spawn(process.execPath, [runnerScript, tmpFile], {";
+	const source = readFileSync(new URL("../src/host.ts", import.meta.url), "utf8");
+	const marker = "spawn(process.execPath, [runnerScript, contextFile], {";
 	const start = source.indexOf(marker);
 	assert.notEqual(start, -1, "detached runner spawn call must exist");
 	const block = source.slice(start, start + 500);
@@ -142,11 +142,9 @@ test("detached-runner: refuses an arbitrary context path without deleting it", a
 // ---------------------------------------------------------------------------
 // Bug 2: a child that dies early must not leave the run stuck at "running".
 //
-// We cannot easily exercise the host's inline spawn handler from a unit test
-// (it is inside the tool-call body of index.ts), so we test the *contract* the
-// handler relies on: given a "running" run whose pid is a dead process, a
-// markFailed pass (mirroring the handler) transitions it to "failed" with the
-// crash reason recorded in a pollable phase.
+// Given a "running" run whose pid is a dead process, a markFailed pass
+// transitions it to "failed" with the crash reason recorded in a pollable
+// phase. host-launch.test.ts also exercises the actual host handler.
 // ---------------------------------------------------------------------------
 
 function makeTmpCwd(): string {
@@ -331,6 +329,7 @@ test("detached-runner: injects the host runner so phases do not hit 'No subagent
 
 test("taskflow run requires detach:true; detached execution remains wired", () => {
 	const source = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
-	assert.match(source, /if \(params\.detach !== true\)[\s\S]{0,180}Synchronous taskflow runs are retired[\s\S]{0,100}detach:true/);
-	assert.match(source, /if \(params\.detach\) \{/);
+	assert.match(source, /if \(params\.detach !== true && action !== "save"\)[\s\S]{0,180}Synchronous taskflow runs are retired[\s\S]{0,100}detach:true/);
+	assert.match(source, /await createTaskflowHost\([^\n]*\)\.launch\(/);
+	assert.doesNotMatch(source, /\b(?:mkdtempSync|spawn)\(/);
 });
