@@ -152,6 +152,20 @@ test("failed terminal diagnostics include error-only and output-only fallbacks",
 	}
 });
 
+test("secondary attached watcher clears its view without emitting an owner result", () => {
+	const state = makeState(PHASE_IDS.map(() => "done"), "completed", "FINAL", 0, 0);
+	let messages = 0;
+	const view = createDetachedRunView({
+		pi: { sendMessage: () => { messages += 1; } },
+		ui: { setWidget: () => {}, setStatus: () => {} },
+		cwd: "/tmp", runId: "oracle-run", load: () => state, emitResult: false,
+	});
+	view.poll();
+	view.poll();
+	assert.equal(messages, 0);
+	assert.equal(view.finished, true);
+});
+
 test("fast-check oracle: detached TUI surfaces match the state-sequence contract (seed=20261129)", () => {
 	fc.assert(fc.property(sequenceArb, (sequence) => {
 		const widgets: Array<string[] | undefined> = [];
