@@ -34,7 +34,7 @@ function state(status: RunState["status"], phases: Record<string, string>, final
 }
 
 function harness(initial: RunState | null, sequence: (RunState | null)[] = []) {
-	const widgets: Array<{ key: string; content: unknown }> = [];
+	const widgets: Array<{ key: string; content: unknown; options?: unknown }> = [];
 	const statuses: Array<{ key: string; text: string | undefined }> = [];
 	const messages: any[] = [];
 	const userMessages: Array<{ content: string; options?: unknown }> = [];
@@ -45,7 +45,7 @@ function harness(initial: RunState | null, sequence: (RunState | null)[] = []) {
 			sendUserMessage: (content: string, options?: unknown) => userMessages.push({ content, options }),
 		},
 		ui: {
-			setWidget: (key: string, content: unknown) => widgets.push({ key, content }),
+			setWidget: (key: string, content: unknown, options?: unknown) => widgets.push({ key, content, options }),
 			setStatus: (key: string, text: string | undefined) => statuses.push({ key, text }),
 		},
 		cwd: "/tmp",
@@ -133,43 +133,48 @@ test("detached view: secondary watcher posts neither result nor agent wakeup", (
 	assert.equal(view.finished, true);
 });
 
-test("detached view: renders detail lines, optional child suffix, safe values, and truncation", () => {
-	const running = state("running", { work: "running" });
+test("detached view: paints compact progress below the editor without detail lines", () => {
+	const running = state("running", { prepare: "done", work: "running" });
 	(running.def.phases[1] as any) = { id: "work", type: "agent", task: "SECRET PROMPT", agent: "executor", model: "provider/model", tools: ["read", "grep"], timeout: 12000 };
+	running.phases.work!.liveText = "reading src/detached-view.ts";
 	const h = harness(running);
 	h.view.poll();
-	let lines = h.widgets[0]!.content as string[];
-	assert.equal(lines.at(-2), "phase: detach-view -> work");
-	assert.equal(lines.at(-1), "params: agent=executor model=provider/model tools=read,grep timeout=12000");
-	assert.doesNotMatch(lines.join("\\n"), /SECRET PROMPT/);
 
-	running.flowName = "f".repeat(100);
-	running.phases.work!.loop = { iterations: 3, stop: "maxIterations" };
-	h.view.poll();
-	lines = h.widgets.at(-1)!.content as string[];
-	assert.ok(lines.at(-2)!.endsWith("… -> work [child:work cycle:3]"));
-	assert.ok(lines.at(-2)!.length < 100);
+	const paint = h.widgets[0]!;
+	assert.deepEqual(paint.options, { placement: "belowEditor" }, "detached progress is visible in the live TUI");
+	const lines = paint.content as string[];
+	const text = lines.join("\n");
+	assert.doesNotMatch(text, /^phase:/m, "no phase detail line");
+	assert.doesNotMatch(text, /^params:/m, "no agent/model/tools/timeout dump");
+	assert.doesNotMatch(text, /SECRET PROMPT/, "phase prompts never leak into the widget");
+	assert.match(text, /prepare/);
+	assert.match(text, /work/);
+	assert.match(text, /› reading src\/detached-view\.ts/, "the live activity sub-line remains");
 
-	(running.def.phases[1] as any).tools = Array.from({ length: 100 }, (_, i) => `tool-${i}`);
-	h.view.poll();
-	lines = h.widgets.at(-1)!.content as string[];
-	assert.ok(lines.at(-1)!.length < 120, "the entire tools CSV remains compact");
-	assert.match(lines.at(-1)!, /tools=tool-0,tool-1/);
-	assert.match(lines.at(-1)!, /… timeout=12000$/);
+	const status = h.statuses[0]!.text;
+	assert.ok(status?.includes("detach-view"), "footer names the flow");
+	assert.ok(status?.includes("reading src/detached-view.ts"), "footer carries the compact activity");
+	assert.doesNotMatch(status!, /agent=|model=|tools=|timeout=/);
 });
 
-test("detached view: nested active child definition overrides parent parameters", () => {
-	const running = state("running", { work: "running" });
-	(running.def.phases[1] as any) = {
-		id: "work", type: "flow", agent: "parent-agent", model: "parent-model", tools: ["parent-tool"], timeout: 10,
-		def: { name: "nested", phases: [{ id: "child", type: "agent", agent: "child-agent", model: "child-model", tools: ["child-tool"], timeout: 9000 }] },
-	};
-	running.phases.work!.promotedPhases = { child: { id: "child", status: "running" } as any };
-	const h = harness(running);
+test("detached view: repaints when live activity changes and falls back to the header", () => {
+	const first = state("running", { work: "running" });
+	first.phases.work!.liveText = `first activity\nsecond line`;
+	const second = state("running", { work: "running" });
+	second.phases.work!.liveText = "latest activity";
+	const plain = state("running", { work: "running" });
+	const h = harness(plain, [first, second]);
 	h.view.poll();
-	const lines = h.widgets[0]!.content as string[];
-	assert.equal(lines.at(-2), "phase: detach-view -> child [child:child cycle:-]");
-	assert.equal(lines.at(-1), "params: agent=child-agent model=child-model tools=child-tool timeout=9000");
+	assert.match(h.statuses.at(-1)!.text!, /first activity second line/, "footer carries the normalized live text");
+	assert.deepEqual(h.widgets.at(-1)!.options, { placement: "belowEditor" });
+
+	h.view.poll();
+	assert.equal(h.widgets.filter((paint) => paint.content !== undefined).length, 2, "activity changes repaint");
+	assert.match(h.statuses.at(-1)!.text!, /latest activity/);
+	assert.match((h.widgets.at(-1)!.content as string[]).join("\n"), /› latest activity/);
+	h.view.poll();
+	const lines = h.widgets.at(-1)!.content as string[];
+	assert.equal(h.statuses.at(-1)!.text, lines[0], "without liveText the footer mirrors the first rendered line");
 });
 
 test("detached view: tolerates load errors and terminalizes after a vanished run", () => {
