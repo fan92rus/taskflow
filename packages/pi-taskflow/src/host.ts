@@ -11,6 +11,7 @@ export interface TaskflowHostOptions {
 /** Host-side access to detached taskflow runs. */
 export function createTaskflowHost(pi: ExtensionAPI, opts: TaskflowHostOptions = {}) {
 	const listeners = new Map<string, Set<(state: RunState | undefined) => void>>();
+	const attachedRuns = new Set<string>();
 	const cwd = opts.cwd ?? process.cwd();
 	const publish = (runId: string) => {
 		const state = loadRun(cwd, runId) ?? undefined;
@@ -25,8 +26,17 @@ export function createTaskflowHost(pi: ExtensionAPI, opts: TaskflowHostOptions =
 			child.unref();
 			return child;
 		},
-		attach(runId: string, ui: Parameters<typeof createDetachedRunView>[0]["ui"]) {
-			return createDetachedRunView({ pi, ui, cwd, runId }).start();
+		attach(
+			runId: string,
+			ui: Parameters<typeof createDetachedRunView>[0]["ui"],
+			options: { emitResult?: boolean } = {},
+		) {
+			const isFirstAttachment = !attachedRuns.has(runId);
+			attachedRuns.add(runId);
+			return createDetachedRunView({
+				pi, ui, cwd, runId,
+				emitResult: options.emitResult ?? isFirstAttachment,
+			}).start();
 		},
 		status(runId: string) { return publish(runId); },
 		stop(runId: string) {

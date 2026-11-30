@@ -37,6 +37,8 @@ export interface DetachedViewOptions {
 	intervalMs?: number;
 	setInterval?: (fn: () => void, ms: number) => unknown;
 	clearInterval?: (handle: unknown) => void;
+	/** Emit the terminal result message; disable for secondary attached watchers. */
+	emitResult?: boolean;
 	/** Emit a terminal message even when the run file disappeared mid-poll. */
 	onMissing?: () => void;
 }
@@ -126,11 +128,13 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 				...(failedPhase.output ? ["Output:", ...failedPhase.output.split("\n").slice(0, 3)] : [])].join("\n")
 			: "";
 		const text = `Taskflow '${state?.flowName ?? opts.runId}' ${state?.status ?? "unknown"} (${summary}). Run id: ${opts.runId}${diagnostics ? `\n${diagnostics}` : ""}`;
-		opts.pi.sendMessage({
-			customType: DETACHED_RUN_RESULT_TYPE,
-			content: [{ type: "text", text }],
-			details: { state, finalOutput: state?.finalOutput ?? "", runId: opts.runId },
-		}, { triggerTurn: false });
+		if (opts.emitResult !== false) {
+			opts.pi.sendMessage({
+				customType: DETACHED_RUN_RESULT_TYPE,
+				content: [{ type: "text", text }],
+				details: { state, finalOutput: state?.finalOutput ?? "", runId: opts.runId },
+			}, { triggerTurn: false });
+		}
 		opts.ui.setWidget(widgetKey(opts.runId), undefined);
 		opts.ui.setStatus?.(widgetKey(opts.runId), undefined);
 	};
