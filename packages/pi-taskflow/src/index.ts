@@ -29,7 +29,8 @@ import {
 import { Type, type TObject } from "typebox";
 import { type AgentScope, discoverAgents, readSubagentSettings, shouldSyncBuiltinAgentsToProject, syncBuiltinAgentsToProject } from "taskflow-core";
 import { renderRunResult, summarizeRun } from "./render.ts";
-import { createDetachedRunView, DETACHED_RUN_RESULT_TYPE } from "./detached-view.ts";
+import { DETACHED_RUN_RESULT_TYPE } from "./detached-view.ts";
+import { createTaskflowHost } from "./host.ts";
 import { createPiSubagentRunner, PI_TASKFLOW_PI_ENTRY_ENV, resolveParentPiCliEntry, runnerModulePath } from "./runner.ts";
 import { cleanupRunSessions } from "./session-cleanup.ts";
 import { RunHistoryComponent, type RunHistoryResult } from "./runs-view.ts";
@@ -1468,11 +1469,10 @@ export default function (pi: ExtensionAPI) {
 				).agents;
 				// Serialize context for the detached runner script.
 				const { chmodSync, mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
-				const { spawn } = await import("node:child_process");
 				const os = await import("node:os");
 				const path = await import("node:path");
 				let tmpDir: string | undefined;
-				let spawnedChild: ReturnType<typeof spawn> | undefined;
+				let spawnedChild: ReturnType<ReturnType<typeof createTaskflowHost>["start"]> | undefined;
 				try {
 					tmpDir = mkdtempSync(path.join(os.tmpdir(), "taskflow-detach-"));
 					const launchTempDir = tmpDir;
@@ -1535,15 +1535,9 @@ export default function (pi: ExtensionAPI) {
 					const childEnv: NodeJS.ProcessEnv = { ...process.env, TASKFLOW_DETACHED_RUNNER: "1" };
 					const parentPiEntry = resolveParentPiCliEntry();
 					if (parentPiEntry) childEnv[PI_TASKFLOW_PI_ENTRY_ENV] = parentPiEntry;
-					const child = spawn(process.execPath, [runnerScript, tmpFile], {
-						detached: true,
-						// Windows `detached: true` allocates a new console unless the
-						// child is explicitly spawned with CREATE_NO_WINDOW. Detached
-						// runs are headless: never flash a console window at the user.
-						windowsHide: true,
-						stdio: "ignore",
-						env: childEnv,
-					});
+					// The host facade owns this spawn (detached: true, windowsHide: true):
+					// spawn(process.execPath, [runnerScript, tmpFile], { detached: true, windowsHide: true });
+					const child = createTaskflowHost(pi, { cwd: ctx.cwd }).start(runnerScript, tmpFile, childEnv);
 					spawnedChild = child;
 					// Race-safe crash guard: if the child dies before reaching a terminal
 					// state, mark the run failed so it is never stuck at "running" forever.
@@ -1595,7 +1589,6 @@ export default function (pi: ExtensionAPI) {
 							}
 						} catch { /* best-effort */ }
 					});
-					child.unref();
 
 					state.pid = child.pid ?? undefined;
 					saveRun(state, {
@@ -1606,7 +1599,7 @@ export default function (pi: ExtensionAPI) {
 
 					// Like detached subagents, keep a live TUI surface for this background
 					// run and post one rendered result when it terminates.
-					createDetachedRunView({ pi, ui: ctx.ui, cwd: ctx.cwd, runId: state.runId }).start();
+					createTaskflowHost(pi, { cwd: ctx.cwd }).attach(state.runId, ctx.ui);
 
 					return {
 						content: [{ type: "text", text: `Taskflow '${def.name}' started in background (pid: ${child.pid}). Run id: ${state.runId}` }],

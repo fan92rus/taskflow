@@ -1,0 +1,57 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { spawn, type ChildProcess } from "node:child_process";
+import type { RunState } from "taskflow-core";
+import { loadRun, listRuns, requestDetachedCancel } from "taskflow-core";
+import { createDetachedRunView } from "./detached-view.ts";
+
+export interface TaskflowHostOptions {
+	cwd?: string;
+}
+
+/** Host-side access to detached taskflow runs. */
+export function createTaskflowHost(pi: ExtensionAPI, opts: TaskflowHostOptions = {}) {
+	const listeners = new Map<string, Set<(state: RunState | undefined) => void>>();
+	const cwd = opts.cwd ?? process.cwd();
+	const publish = (runId: string) => {
+		const state = loadRun(cwd, runId) ?? undefined;
+		for (const listener of listeners.get(runId) ?? []) listener(state);
+		return state;
+	};
+	return {
+		start(runnerScript: string, contextFile: string, env: NodeJS.ProcessEnv): ChildProcess {
+			const child = spawn(process.execPath, [runnerScript, contextFile], {
+				detached: true, windowsHide: true, stdio: "ignore", env,
+			});
+			child.unref();
+			return child;
+		},
+		attach(runId: string, ui: Parameters<typeof createDetachedRunView>[0]["ui"]) {
+			return createDetachedRunView({ pi, ui, cwd, runId }).start();
+		},
+		status(runId: string) { return publish(runId); },
+		stop(runId: string) {
+			const state = publish(runId);
+			if (state && state.status === "running" && state.detached) {
+				requestDetachedCancel(cwd, runId, "Stopped by taskflow host");
+			}
+			return state;
+		},
+		wait(runId: string, intervalMs = 250): Promise<RunState | undefined> {
+			return new Promise((resolve) => {
+				const check = () => {
+					const state = publish(runId);
+					if (!state || state.status !== "running") resolve(state);
+					else setTimeout(check, intervalMs);
+				};
+				check();
+			});
+		},
+		subscribe(runId: string, listener: (state: RunState | undefined) => void) {
+			const set = listeners.get(runId) ?? new Set();
+			set.add(listener);
+			listeners.set(runId, set);
+			return () => { set.delete(listener); if (!set.size) listeners.delete(runId); };
+		},
+		list() { return listRuns(cwd); },
+	};
+}
