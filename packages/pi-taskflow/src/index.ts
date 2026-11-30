@@ -646,9 +646,9 @@ export default function (pi: ExtensionAPI) {
 	const waitHost = createTaskflowHost(pi);
 	bindIntercomWaitEvents(pi, (event) => waitHost.emitWaitEvent(event));
 	pi.registerTool({
-		name: "bg_wait",
-		label: "Background Wait",
-		description: "Wait for the next detached Taskflow terminal event or incoming intercom ask.",
+		name: "taskflow_bg_wait",
+		label: "Taskflow Background Wait",
+		description: "Wait for the next detached Taskflow terminal event or incoming intercom ask. Uses a namespaced tool name to avoid colliding with other extensions' bg_wait.",
 		parameters: Type.Object({ timeoutMs: Type.Optional(Type.Number({ minimum: 1 })) }),
 		async execute(_id, params, _signal, _onUpdate, _ctx) {
 			const event = await waitHost.waitForEvent(params.timeoutMs);

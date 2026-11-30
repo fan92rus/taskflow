@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { saveRun, type RunState } from "taskflow-core";
 import { bindIntercomWaitEvents, createTaskflowHost } from "../src/host.ts";
+import taskflowPlugin from "../src/index.ts";
 
 const pi = { on() {} } as never;
 
@@ -88,4 +89,16 @@ test("terminal detached run wakes the owner agent once, not secondary attachment
 	} finally {
 		rmSync(cwd, { recursive: true, force: true });
 	}
+});
+
+test("host wait tool is namespaced to avoid colliding with pi-subagents", () => {
+	const names: string[] = [];
+	taskflowPlugin({
+		on() {},
+		registerCommand() {},
+		registerTool(tool: { name: string }) { names.push(tool.name); },
+		registerMessageRenderer() {},
+	} as never);
+	assert.ok(names.includes("taskflow_bg_wait"), "taskflow exposes its wait tool");
+	assert.ok(!names.includes("bg_wait"), "generic bg_wait belongs to another extension");
 });
