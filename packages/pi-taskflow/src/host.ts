@@ -4,14 +4,46 @@ import type { RunState } from "taskflow-core";
 import { loadRun, listRuns, requestDetachedCancel } from "taskflow-core";
 import { createDetachedRunView } from "./detached-view.ts";
 
+export type TaskflowWaitEvent =
+	| { type: "run_terminal"; runId: string; status: "completed" | "failed" | "aborted"; stopReason?: string; error?: string; diagnostics?: string[] }
+	| { type: "intercom_ask"; askId: string; message: string; question?: string };
+
 export interface TaskflowHostOptions {
 	cwd?: string;
 	ownership?: "session" | "detached";
 }
 
 /** Host-side access to detached taskflow runs. */
+export function bindIntercomWaitEvents(pi: ExtensionAPI, emit: (event: TaskflowWaitEvent) => void): void {
+	const bus = (pi as unknown as { events?: { emit?: (name: string, payload: unknown) => void; on?: (name: string, listener: (payload: unknown) => void) => void } }).events;
+	if (!bus?.emit) return;
+	const register = () => bus.emit?.("intercom:extension-register", {
+		namespace: "taskflow-wait",
+		ownerEligible: false,
+		onReady: () => undefined,
+		onEvent: (raw: unknown) => {
+			if (!raw || typeof raw !== "object") return;
+			const message = raw as { type?: unknown; fromSessionId?: unknown; payload?: unknown };
+			if (message.type !== "message" || typeof message.fromSessionId !== "string") return;
+			const payload = message.payload && typeof message.payload === "object" ? message.payload as { askId?: unknown; message?: unknown; question?: unknown } : {};
+			const text = typeof payload.message === "string" ? payload.message : typeof message.payload === "string" ? message.payload : "";
+			emit({ type: "intercom_ask", askId: typeof payload.askId === "string" ? payload.askId : message.fromSessionId, message: text, question: typeof payload.question === "string" ? payload.question : undefined });
+		},
+	});
+	bus.on?.("intercom:extension-registry-ready", register);
+	register();
+}
+
+const waitBrokerByHost = new WeakMap<object, { listeners: Set<(event: TaskflowWaitEvent) => void>; pending: TaskflowWaitEvent[] }>();
+
 export function createTaskflowHost(pi: ExtensionAPI, opts: TaskflowHostOptions = {}) {
 	const listeners = new Map<string, Set<(state: RunState | undefined) => void>>();
+	let waitBroker = waitBrokerByHost.get(pi as object);
+	if (!waitBroker) {
+		waitBroker = { listeners: new Set(), pending: [] };
+		waitBrokerByHost.set(pi as object, waitBroker);
+	}
+	const waitListeners = waitBroker.listeners;
 	const attachedRuns = new Set<string>();
 	const cwd = opts.cwd ?? process.cwd();
 	const ownership = opts.ownership ?? "session";
@@ -39,7 +71,7 @@ export function createTaskflowHost(pi: ExtensionAPI, opts: TaskflowHostOptions =
 		for (const listener of listeners.get(runId) ?? []) listener(state);
 		return state;
 	};
-	return {
+	const api = {
 		start(runnerScript: string, contextFile: string, env: NodeJS.ProcessEnv): ChildProcess {
 			const child = spawn(process.execPath, [runnerScript, contextFile], {
 				detached: true, windowsHide: true, stdio: "ignore", env,
@@ -55,6 +87,31 @@ export function createTaskflowHost(pi: ExtensionAPI, opts: TaskflowHostOptions =
 			}
 			return child;
 		},
+		emitWaitEvent(event: TaskflowWaitEvent) {
+			if (waitListeners.size === 0) {
+				waitBroker.pending.push(event);
+				if (waitBroker.pending.length > 100) waitBroker.pending.shift();
+				return;
+			}
+			for (const listener of waitListeners) listener(event);
+		},
+		registerWaitListener(listener: (event: TaskflowWaitEvent) => void) {
+			waitListeners.add(listener);
+			return () => waitListeners.delete(listener);
+		},
+		waitForEvent(timeoutMs?: number): Promise<TaskflowWaitEvent | undefined> {
+			const queued = waitBroker.pending.shift();
+			if (queued) return Promise.resolve(queued);
+			return new Promise((resolve) => {
+				let timer: ReturnType<typeof setTimeout> | undefined;
+				const dispose = api.registerWaitListener((event) => {
+					if (timer) clearTimeout(timer);
+					dispose();
+					resolve(event);
+				});
+				if (timeoutMs !== undefined) timer = setTimeout(() => { dispose(); resolve(undefined); }, timeoutMs);
+			});
+		},
 		attach(
 			runId: string,
 			ui: Parameters<typeof createDetachedRunView>[0]["ui"],
@@ -64,6 +121,7 @@ export function createTaskflowHost(pi: ExtensionAPI, opts: TaskflowHostOptions =
 			attachedRuns.add(runId);
 			return createDetachedRunView({
 				pi, ui, cwd, runId,
+				onTerminal: (event) => api.emitWaitEvent(event),
 				emitResult: options.emitResult ?? isFirstAttachment,
 			}).start();
 		},
@@ -93,4 +151,5 @@ export function createTaskflowHost(pi: ExtensionAPI, opts: TaskflowHostOptions =
 		},
 		list() { return listRuns(cwd); },
 	};
+	return api;
 }

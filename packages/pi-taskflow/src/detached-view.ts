@@ -41,6 +41,7 @@ export interface DetachedViewOptions {
 	emitResult?: boolean;
 	/** Emit a terminal message even when the run file disappeared mid-poll. */
 	onMissing?: () => void;
+	onTerminal?: (event: { type: "run_terminal"; runId: string; status: "completed" | "failed" | "aborted"; stopReason?: string; error?: string; diagnostics?: string[] }) => void;
 }
 
 export interface DetachedRunView {
@@ -127,6 +128,9 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 			? [`Phase: ${failedPhase.id}`, `Error: ${failedPhase.error ?? "phase failed"}`,
 				...(failedPhase.output ? ["Output:", ...failedPhase.output.split("\n").slice(0, 3)] : [])].join("\n")
 			: "";
+		const status = state?.status === "completed" ? "completed" : state?.status === "paused" ? "aborted" : "failed";
+		const error = state?.status === "failed" ? Object.values(state.phases).find((phase) => phase.status === "failed")?.error : undefined;
+		opts.onTerminal?.({ type: "run_terminal", runId: opts.runId, status, error, diagnostics: diagnostics ? diagnostics.split("\n").slice(0, 4) : [] });
 		const text = `Taskflow '${state?.flowName ?? opts.runId}' ${state?.status ?? "unknown"} (${summary}). Run id: ${opts.runId}${diagnostics ? `\n${diagnostics}` : ""}`;
 		if (opts.emitResult !== false) {
 			opts.pi.sendMessage({
