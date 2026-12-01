@@ -44,8 +44,9 @@ test("intercom extension bridge uses real extension-api event names and wakes th
 		emit(name: string, payload: unknown) { if (name === INTERCOM_REGISTER_EVENT) registrations.push(payload); },
 		on(name: string, handler: (payload: unknown) => void) { handlers.set(name, handler); },
 	};
+	const piWithEvents = { on() {}, events: bus } as never;
 	const host = createTaskflowHost(pi);
-	bindIntercomWaitEvents({ ...pi, events: bus } as never, (event) => host.emitWaitEvent(event));
+	bindIntercomWaitEvents(piWithEvents, (event) => host.emitWaitEvent(event));
 	assert.equal(registrations.length, 1);
 	// pi-intercom may emit registry-ready after our eager registration; it must
 	// not register the namespace twice (the real runtime rejects duplicates).
@@ -138,14 +139,18 @@ test("terminal detached run wakes the owner agent once, not secondary attachment
 	}
 });
 
-test("host wait tool is namespaced to avoid colliding with pi-subagents", () => {
+test("host registers the intercom bridge without a namespaced or generic wait tool", () => {
 	const names: string[] = [];
+	const emittedEvents: string[] = [];
 	taskflowPlugin({
+		events: { emit(name: string) { emittedEvents.push(name); } },
 		on() {},
 		registerCommand() {},
 		registerTool(tool: { name: string }) { names.push(tool.name); },
 		registerMessageRenderer() {},
 	} as never);
-	assert.ok(names.includes("taskflow_bg_wait"), "taskflow exposes its wait tool");
+	assert.ok(names.includes("taskflow"), "the host tool registry is populated");
+	assert.ok(!names.includes("taskflow_bg_wait"), "waiting must not keep the owner busy in a tool call");
 	assert.ok(!names.includes("bg_wait"), "generic bg_wait belongs to another extension");
+	assert.ok(emittedEvents.includes(INTERCOM_REGISTER_EVENT), "host wait events still receive intercom asks");
 });

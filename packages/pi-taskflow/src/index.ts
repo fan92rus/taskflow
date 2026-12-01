@@ -604,18 +604,9 @@ export default function (pi: ExtensionAPI) {
 		return;
 	}
 	const webCommand = createWebCommand();
+	// Keep wait events available to host consumers without blocking the owner agent's turn.
 	const waitHost = createTaskflowHost(pi);
 	bindIntercomWaitEvents(pi, (event) => waitHost.emitWaitEvent(event));
-	pi.registerTool({
-		name: "taskflow_bg_wait",
-		label: "Taskflow Background Wait",
-		description: "Wait for the next detached Taskflow terminal event or incoming intercom ask. Uses a namespaced tool name to avoid colliding with other extensions' bg_wait.",
-		parameters: Type.Object({ timeoutMs: Type.Optional(Type.Number({ minimum: 1 })) }),
-		async execute(_id, params, _signal, _onUpdate, _ctx) {
-			const event = await waitHost.waitForEvent(params.timeoutMs);
-			return { content: [{ type: "text", text: event ? JSON.stringify(event) : "Timed out waiting for a background event." }], details: event };
-		},
-	});
 	// Test hosts (and older Pi builds) may expose only a subset of ExtensionAPI.
 	if (typeof pi.registerMessageRenderer === "function") {
 		pi.registerMessageRenderer<any>(DETACHED_RUN_RESULT_TYPE, (message, _options, theme) =>
