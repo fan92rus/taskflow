@@ -108,11 +108,16 @@ test("script validate: retry, output:json, and out-of-range timeout are rejected
 	const json = validateTaskflow({ name: "s", phases: [{ id: "a", type: "script", run: "echo x", output: "json", final: true }] });
 	assert.match(json.errors.join("\n"), /'output:"json"' is not supported/);
 
-	for (const timeout of [999, 300001, "5s"]) {
+	for (const timeout of [999, 1_800_001, "5s"]) {
 		const r = validateTaskflow({ name: "s", phases: [{ id: "a", type: "script", run: "echo x", timeout, final: true }] });
 		assert.equal(r.ok, false, `timeout ${timeout} should be rejected`);
-		assert.match(r.errors.join("\n"), /'timeout' must be a number between 1000 and 300000/);
+		assert.match(r.errors.join("\n"), /'timeout' must be a number between 1000 and 1800000/);
 	}
+
+	// A full test suite can take minutes, so the ceiling is 30 minutes and a
+	// long explicit timeout is legal.
+	const longRun = validateTaskflow({ name: "s", phases: [{ id: "a", type: "script", run: "echo x", timeout: 1_500_000, final: true }] });
+	assert.equal(longRun.ok, true, longRun.errors.join("; "));
 
 	const ok = validateTaskflow({ name: "s", phases: [{ id: "a", type: "script", run: "echo x", timeout: 5000, final: true }] });
 	assert.equal(ok.ok, true, ok.errors.join("; "));

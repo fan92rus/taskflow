@@ -645,8 +645,8 @@ test("unknownAgentResult: lists available agents + classifies as error", () => {
 	assert.match(r.stderr, /"executor", "scout"/);
 });
 
-test("DEFAULT_IDLE_TIMEOUT_MS is 5 minutes", () => {
-	assert.equal(DEFAULT_IDLE_TIMEOUT_MS, 5 * 60_000);
+test("DEFAULT_IDLE_TIMEOUT_MS is 10 minutes", () => {
+	assert.equal(DEFAULT_IDLE_TIMEOUT_MS, 10 * 60_000);
 });
 
 test("runSubagentProcess: PI_TASKFLOW_RUN_LOG emits a structured header to STDERR only (never stdout)", async () => {

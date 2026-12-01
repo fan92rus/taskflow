@@ -10,6 +10,11 @@ All notable changes to taskflow are documented here. This project follows [Keep 
 - `flow.repeat` re-runs a whole saved/inline sub-flow with `until` / `max` / `carry`, keeping every iteration's gates, reviewers and trace. This is a declarative campaign driver: one parent taskflow invocation (one Pi/TUI session) can run repeated sprint flows instead of requiring an external shell loop. Both imperative and event-kernel engines support it; exhausting `max` fails loudly. Documented in `advanced.md` and `configuration.md`.
 - Pi-host phase field `session` (`key` / `id`, `mode`, `dir`, `cleanup`) continues one saved Pi session across agent phases via `--session-id` instead of `--no-session`. `session.id`/`dir` accept exact `{args.X}`/`{steps.X}` placeholders, enabling a producer run to `cleanup: "keep"` a transcript and a later rework run to continue and then delete it. Session phases are never cross-run cached; reviewers stay independent. Taskflow deletes the run's session transcripts on terminal completion/failure by default; `TASKFLOW_DEBUG=1` (or `TASKFLOW_KEEP_SESSIONS=1`) retains them. Documented in the configuration and advanced skill docs, with a README example.
 
+### Changed
+
+- A script phase may now declare a wall `timeout` up to 30 minutes (`MAX_SCRIPT_TIMEOUT_MS = 1800000`, was 300000) and the default for a script phase that declares none is 10 minutes (`SCRIPT_TIMEOUT_DEFAULT_MS = 600000`, was 60000). The old ceiling was shorter than one full test-suite run on a contended machine, so a `gates` phase running `npm test` could be killed while it was working; the cap exists to bound a hung script, not a legitimate long one.
+- The host idle watchdog default is 10 minutes (was 5). An agent running one long shell command emits no output while it works, and the phase's wall `timeout` is what actually bounds it; a 5-minute silence window killed healthy agents mid-command.
+
 ### Chore
 
 - HOL plugin-scanner highs: dummy test credentials use scanner placeholders / short literals; no `eval (` in comments; smoke/runner no longer place a `${…}` template within 30 chars of `spawn`. Local scan 81/100, 0 high. **Not GA.**

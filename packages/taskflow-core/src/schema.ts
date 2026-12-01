@@ -70,7 +70,6 @@ export const REPEAT_HARD_MAX_ITERATIONS = 20;
  *  LLM-generated sub-flows that themselves spawn more sub-flows). The existing
  *  `_stack` recursion check guards saved-flow cycles; this bounds inline depth. */
 export const MAX_DYNAMIC_NESTING = 5;
-
 /** Breadth caps applied ONLY to runtime-generated (`flow { def }`) sub-flows,
  *  whose content is LLM-authored and therefore untrusted. Authored/saved flows
  *  are not subject to these (a human reviewed them). They bound DoS blast radius
@@ -78,6 +77,12 @@ export const MAX_DYNAMIC_NESTING = 5;
 export const MAX_DYNAMIC_PHASES = 100;
 export const MAX_DYNAMIC_MAP_ITEMS = 200;
 export const MAX_DYNAMIC_CONCURRENCY = 16;
+/** Upper bound for a script phase's wall `timeout`. A script phase may legitimately
+ *  run a full test suite; on a contended machine that takes minutes, so the old
+ *  5-minute cap was shorter than one suite run and turned healthy phases red. */
+export const MAX_SCRIPT_TIMEOUT_MS = 1_800_000;
+/** Wall timeout applied to a script phase that declares none. */
+export const SCRIPT_TIMEOUT_DEFAULT_MS = 600_000;
 
 /** Tournament competitor bounds. */
 export const TOURNAMENT_DEFAULT_VARIANTS = 3;
@@ -369,7 +374,7 @@ const PhaseSchema = Type.Object(
 		timeout: Type.Optional(
 			Type.Number({
 				description:
-					"Max execution time in milliseconds. For script phases: caps the shell command (default 60000, max 300000). For agent-running phases (agent/gate/reduce/map/parallel/loop/tournament): caps EACH subagent call — on expiry the subagent is aborted and the phase fails with a 'timedOut' marker (never retried). Not supported for approval/flow phases. Must be >= 1000.",
+					"Max execution time in milliseconds. For script phases: caps the shell command (default 600000, max 1800000). For agent-running phases (agent/gate/reduce/map/parallel/loop/tournament): caps EACH subagent call — on expiry the subagent is aborted and the phase fails with a 'timedOut' marker (never retried). Not supported for approval/flow phases. Must be >= 1000.",
 			}),
 		),
 		/**
@@ -1629,8 +1634,8 @@ export function validateTaskflow(def: unknown, opts: ValidationOptions = {}): Va
 			if (p.retry) errors.push(`Phase '${p.id}' (script): 'retry' is not supported for script phases`);
 			if (p.output === "json")
 				errors.push(`Phase '${p.id}' (script): 'output:"json"' is not supported for script phases`);
-			if (p.timeout !== undefined && (typeof p.timeout !== "number" || p.timeout < 1000 || p.timeout > 300000))
-				errors.push(`Phase '${p.id}' (script): 'timeout' must be a number between 1000 and 300000 ms`);
+			if (p.timeout !== undefined && (typeof p.timeout !== "number" || p.timeout < 1000 || p.timeout > MAX_SCRIPT_TIMEOUT_MS))
+				errors.push(`Phase '${p.id}' (script): 'timeout' must be a number between 1000 and ${MAX_SCRIPT_TIMEOUT_MS} ms`);
 		}
 		if (type !== "script") {
 			if (p.run !== undefined) errors.push(`Phase '${p.id}' (${type}): 'run' is only valid for script phases`);

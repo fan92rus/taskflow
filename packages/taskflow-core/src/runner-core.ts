@@ -444,8 +444,11 @@ for (const signal of EXTERNAL_SIGNALS) {
 	});
 }
 
-/** Same idle window every host runner uses: a child silent this long is wedged. */
-export const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
+/** Same idle window every host runner uses: a child silent this long is wedged.
+ *  10 minutes, not 5: an agent running one long shell command (a full test
+ *  suite takes minutes on a contended machine) emits no output while it works,
+ *  and the wall `timeout` is what actually bounds a phase. */
+export const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
 
 /** After a phase timeout aborts its runner, allow process-backed hosts enough
  * time to execute their SIGTERM to SIGKILL escalation. A custom runner that
