@@ -1334,7 +1334,7 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			try {
-				const { runId, state, child } = await createTaskflowHost(pi, { cwd: ctx.cwd }).launch({
+				const { runId, state, child } = await createTaskflowHost(pi, { cwd: ctx.cwd, isIdle: () => ctx.isIdle(), sessionManager: ctx.sessionManager }).launch({
 					...source,
 					args: params.args,
 					attachUi: ctx.ui,

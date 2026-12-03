@@ -13,6 +13,12 @@ import { renderProgress, summarizeRun } from "./render.ts";
 
 export const DETACHED_RUN_RESULT_TYPE = "taskflow-run-result";
 
+interface WakeReservation { sessionId: string; sentAt?: number }
+const wakeKey = Symbol.for("pi.idle-wake.v1");
+const wakeGlobal = globalThis as typeof globalThis & { [wakeKey]?: WeakMap<object, WakeReservation> };
+const wakeReservations = wakeGlobal[wakeKey] ?? (wakeGlobal[wakeKey] = new WeakMap<object, WakeReservation>());
+const WAKE_TTL_MS = 10_000;
+
 const widgetKey = (runId: string): string => `taskflow:detached:${runId}`;
 
 /** Plain lines work in both the interactive TUI and `pi --mode rpc`, where a
@@ -39,6 +45,9 @@ export interface DetachedViewOptions {
 	intervalMs?: number;
 	setInterval?: (fn: () => void, ms: number) => unknown;
 	clearInterval?: (handle: unknown) => void;
+	/** Session wake coordination surfaces from the host. */
+	isIdle?: () => boolean;
+	sessionManager?: { getSessionId(): string };
 	/** Emit the terminal result message; disable for secondary attached watchers. */
 	emitResult?: boolean;
 	/** Emit a terminal message even when the run file disappeared mid-poll. */
@@ -111,8 +120,20 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 			// reservation makes Pi's async preflight throw — that must not lose the
 			// notice already delivered above or break the poller. Logged and dropped.
 			const stopReason = status === "completed" ? "end" : status === "aborted" ? "aborted" : failedPhase?.timedOut ? "timeout" : "error";
+			const manager = opts.sessionManager;
+			let shouldWake = !opts.isIdle || !manager;
+			if (opts.isIdle && manager && opts.isIdle()) {
+				const sessionId = manager.getSessionId();
+				let reservation = wakeReservations.get(manager);
+				if (!reservation || reservation.sessionId !== sessionId) {
+					reservation = { sessionId };
+					wakeReservations.set(manager, reservation);
+				}
+				shouldWake = reservation.sentAt === undefined || Date.now() - reservation.sentAt >= WAKE_TTL_MS;
+				if (shouldWake) reservation.sentAt = Date.now();
+			}
 			try {
-				opts.pi.sendUserMessage?.(
+				if (shouldWake) opts.pi.sendUserMessage?.(
 					`${text}\nstatus=${status} stopReason=${stopReason}${failedPhase ? ` failedPhase=${failedPhase.id}` : ""}`,
 					{ deliverAs: "followUp" },
 				);
