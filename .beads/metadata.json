@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "taskflow",
+  "project_id": "c18dbf6c-4900-4abc-82c4-c7029e6fc792"
+}
