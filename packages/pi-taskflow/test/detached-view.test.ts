@@ -135,6 +135,22 @@ test("detached view: a throwing sendUserMessage keeps the machine-visible result
 	assert.equal(view.finished, true, "the view still terminalizes");
 });
 
+test("detached view: idle session reserves wake; held reservation appends only", () => {
+	const sessionManager = { getSessionId: () => "reservation-test-session" };
+	const emit = (messages: unknown[]) => createDetachedRunView({
+		pi: { sendMessage: (message) => messages.push(message), sendUserMessage: () => messages.push("wake") },
+		ui: { setWidget: () => {} }, cwd: "/tmp", runId: "view-run",
+		load: () => state("completed", { work: "done" }), isIdle: () => true, sessionManager,
+	});
+	const first: unknown[] = [];
+	emit(first).poll();
+	assert.equal(first.at(-1), "wake");
+	const second: unknown[] = [];
+	emit(second).poll();
+	assert.equal(second.includes("wake"), false);
+	assert.equal((second[0] as any).customType, DETACHED_RUN_RESULT_TYPE);
+});
+
 test("detached view: secondary watcher posts neither result nor agent wakeup", () => {
 	const messages: any[] = [];
 	const userMessages: any[] = [];

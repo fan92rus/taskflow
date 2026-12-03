@@ -46,6 +46,8 @@ export type TaskflowWaitEvent =
 export interface TaskflowHostOptions {
 	cwd?: string;
 	ownership?: "session" | "detached";
+	isIdle?: () => boolean;
+	sessionManager?: { getSessionId(): string };
 }
 
 interface TaskflowDefinitionSource {
@@ -387,6 +389,8 @@ export function createTaskflowHost(pi: ExtensionAPI, opts: TaskflowHostOptions =
 			attachedRuns.add(runId);
 			return createDetachedRunView({
 				pi, ui, cwd, runId,
+				isIdle: opts.isIdle,
+				sessionManager: opts.sessionManager,
 				onTerminal: (event) => api.emitWaitEvent(event),
 				emitResult: options.emitResult ?? isFirstAttachment,
 			}).start();
