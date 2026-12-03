@@ -112,6 +112,29 @@ test("detached view: terminal wakeup carries the failed phase, stop reason and f
 	assert.deepEqual(h.userMessages[0]!.options, { deliverAs: "followUp" });
 });
 
+test("detached view: a throwing sendUserMessage keeps the machine-visible result and cleanup", () => {
+	const messages: any[] = [];
+	const widgets: Array<{ key: string; content: unknown }> = [];
+	const view = createDetachedRunView({
+		pi: {
+			sendMessage: (message: unknown, options?: unknown) => messages.push({ message, options }),
+			sendUserMessage: () => { throw new Error("racing preflight holds the wake reservation"); },
+		},
+		ui: {
+			setWidget: (key: string, content: unknown) => widgets.push({ key, content }),
+			setStatus: () => {},
+		},
+		cwd: "/tmp",
+		runId: "view-run",
+		load: () => state("completed", { work: "done" }),
+	});
+	assert.doesNotThrow(() => view.poll(), "a racing preflight must not throw out of the view");
+	assert.equal((messages[0]!.message as any).customType, DETACHED_RUN_RESULT_TYPE, "machine-visible result delivered despite the throwing wake");
+	assert.deepEqual(messages[0]!.options, { triggerTurn: false });
+	assert.equal(widgets.at(-1)!.content, undefined, "widget cleanup still runs after a throwing wake");
+	assert.equal(view.finished, true, "the view still terminalizes");
+});
+
 test("detached view: secondary watcher posts neither result nor agent wakeup", () => {
 	const messages: any[] = [];
 	const userMessages: any[] = [];

@@ -107,11 +107,18 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 			// The custom message is machine-visible but does not force a turn.
 			// A real user message wakes the owner agent with actionable details.
 			// deliverAs is required when the agent is still streaming.
+			// Best-effort (bk5): another extension holding the pi.idle-wake.v1
+			// reservation makes Pi's async preflight throw — that must not lose the
+			// notice already delivered above or break the poller. Logged and dropped.
 			const stopReason = status === "completed" ? "end" : status === "aborted" ? "aborted" : failedPhase?.timedOut ? "timeout" : "error";
-			opts.pi.sendUserMessage?.(
-				`${text}\nstatus=${status} stopReason=${stopReason}${failedPhase ? ` failedPhase=${failedPhase.id}` : ""}`,
-				{ deliverAs: "followUp" },
-			);
+			try {
+				opts.pi.sendUserMessage?.(
+					`${text}\nstatus=${status} stopReason=${stopReason}${failedPhase ? ` failedPhase=${failedPhase.id}` : ""}`,
+					{ deliverAs: "followUp" },
+				);
+			} catch (wakeError) {
+				console.error(`[taskflow] terminal wake lost for ${opts.runId}: ${wakeError instanceof Error ? wakeError.message : String(wakeError)}`);
+			}
 		}
 		opts.ui.setWidget(widgetKey(opts.runId), undefined);
 		opts.ui.setStatus?.(widgetKey(opts.runId), undefined);
