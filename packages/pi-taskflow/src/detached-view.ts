@@ -113,30 +113,43 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 				content: [{ type: "text", text }],
 				details: { state, finalOutput: state?.finalOutput ?? "", runId: opts.runId },
 			}, { triggerTurn: false });
-			// The custom message is machine-visible but does not force a turn.
-			// A real user message wakes the owner agent with actionable details.
-			// deliverAs is required when the agent is still streaming.
-			// Best-effort (bk5): another extension holding the pi.idle-wake.v1
-			// reservation makes Pi's async preflight throw — that must not lose the
-			// notice already delivered above or break the poller. Logged and dropped.
+			// Wake decision (83r): same pi.idle-wake.v1 reservation contract as pi-agile's
+			// leaf-wake. Coordination callbacks are untrusted (a stale ctx throws): contain
+			// them — a throw degrades to the no-wake append-only path. The latch is written
+			// AFTER a successful send (review R1-b1): a failed wake must not suppress the
+			// next legitimate wake within the TTL. The append path stays best-effort (bk5).
 			const stopReason = status === "completed" ? "end" : status === "aborted" ? "aborted" : failedPhase?.timedOut ? "timeout" : "error";
 			const manager = opts.sessionManager;
 			let shouldWake = !opts.isIdle || !manager;
-			if (opts.isIdle && manager && opts.isIdle()) {
-				const sessionId = manager.getSessionId();
-				let reservation = wakeReservations.get(manager);
-				if (!reservation || reservation.sessionId !== sessionId) {
-					reservation = { sessionId };
-					wakeReservations.set(manager, reservation);
+			if (opts.isIdle && manager) {
+				try {
+					if (opts.isIdle()) {
+						const sessionId = manager.getSessionId();
+						let reservation = wakeReservations.get(manager);
+						if (!reservation || reservation.sessionId !== sessionId) {
+							reservation = { sessionId };
+							wakeReservations.set(manager, reservation);
+						}
+						shouldWake = reservation.sentAt === undefined || Date.now() - reservation.sentAt >= WAKE_TTL_MS;
+					} else {
+						shouldWake = false;
+					}
+				} catch (coordError) {
+					console.error(`[taskflow] wake coordination failed for ${opts.runId}: ${coordError instanceof Error ? coordError.message : String(coordError)}`);
+					shouldWake = false;
 				}
-				shouldWake = reservation.sentAt === undefined || Date.now() - reservation.sentAt >= WAKE_TTL_MS;
-				if (shouldWake) reservation.sentAt = Date.now();
 			}
 			try {
-				if (shouldWake) opts.pi.sendUserMessage?.(
-					`${text}\nstatus=${status} stopReason=${stopReason}${failedPhase ? ` failedPhase=${failedPhase.id}` : ""}`,
-					{ deliverAs: "followUp" },
-				);
+				if (shouldWake) {
+					opts.pi.sendUserMessage?.(
+						`${text}\nstatus=${status} stopReason=${stopReason}${failedPhase ? ` failedPhase=${failedPhase.id}` : ""}`,
+						{ deliverAs: "followUp" },
+					);
+					if (opts.isIdle && manager) {
+						const reservation = wakeReservations.get(manager);
+						if (reservation) reservation.sentAt = Date.now();
+					}
+				}
 			} catch (wakeError) {
 				console.error(`[taskflow] terminal wake lost for ${opts.runId}: ${wakeError instanceof Error ? wakeError.message : String(wakeError)}`);
 			}

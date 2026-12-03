@@ -151,6 +151,44 @@ test("detached view: idle session reserves wake; held reservation appends only",
 	assert.equal((second[0] as any).customType, DETACHED_RUN_RESULT_TYPE);
 });
 
+test("detached view: a failed reserved wake latches nothing; the next completion wakes (R1-b1)", () => {
+	const sessionManager = { getSessionId: () => "latch-test-session" };
+	let throwing = true;
+	const view = createDetachedRunView({
+		pi: {
+			sendMessage: () => {},
+			sendUserMessage: () => { if (throwing) throw new Error("racing preflight"); },
+		},
+		ui: { setWidget: () => {} }, cwd: "/tmp", runId: "view-run",
+		load: () => state("completed", { work: "done" }), isIdle: () => true, sessionManager,
+	});
+	assert.doesNotThrow(() => view.poll(), "the failed wake must not throw out of the view");
+	throwing = false;
+	const next: unknown[] = [];
+	createDetachedRunView({
+		pi: { sendMessage: (message) => next.push(message), sendUserMessage: () => next.push("wake") },
+		ui: { setWidget: () => {} }, cwd: "/tmp", runId: "view-run-2",
+		load: () => state("completed", { work: "done" }), isIdle: () => true, sessionManager,
+	}).poll();
+	assert.equal(next.includes("wake"), true, "a failed wake must not suppress the next legitimate wake within the TTL");
+});
+
+test("detached view: throwing isIdle/getSessionId degrades to append-only and still cleans up (R1-b2)", () => {
+	const messages: any[] = [];
+	const widgets: Array<{ key: string; content: unknown }> = [];
+	const view = createDetachedRunView({
+		pi: { sendMessage: (message, options) => messages.push({ message, options }), sendUserMessage: () => messages.push("wake") },
+		ui: { setWidget: (key, content) => widgets.push({ key, content }) }, cwd: "/tmp", runId: "view-run",
+		load: () => state("completed", { work: "done" }),
+		isIdle: () => { throw new Error("stale ctx"); },
+		sessionManager: { getSessionId: () => { throw new Error("stale ctx"); } },
+	});
+	assert.doesNotThrow(() => view.poll(), "coordination failures must not escape the poller");
+	assert.equal(messages.includes("wake"), false, "no wake attempt after a coordination failure");
+	assert.equal((messages[0]!.message as any).customType, DETACHED_RUN_RESULT_TYPE, "machine-visible result still delivered");
+	assert.equal(widgets.at(-1)!.content, undefined, "cleanup still runs");
+});
+
 test("detached view: secondary watcher posts neither result nor agent wakeup", () => {
 	const messages: any[] = [];
 	const userMessages: any[] = [];
