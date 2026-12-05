@@ -653,7 +653,7 @@ const HookActionSchema = Type.Object(
 	{
 		type: StringEnum(["webhook", "file", "command"] as const),
 		url: Type.Optional(Type.String({ description: "[webhook] Destination URL (https, or http://127.0.0.1|localhost)" })),
-		timeoutMs: Type.Optional(Type.Number({ description: "[webhook] Request timeout ms (default 5000)" })),
+		timeoutMs: Type.Optional(Type.Number({ description: "[webhook] Request timeout ms (default 5000); [command] kill-after ms (default 30000)" })),
 		path: Type.Optional(Type.String({ description: "[file] Project-relative path for JSON payload" })),
 		run: Type.Optional(
 			Type.Array(Type.String(), {
@@ -1048,6 +1048,12 @@ function validateFlowHooksInline(hooks: unknown): string[] {
 			} else if (a.type === "command") {
 				if (!Array.isArray(a.run) || a.run.length === 0 || !a.run.every((x) => typeof x === "string")) {
 					errors.push(`hooks.${event}[${index}].run must be a non-empty string array (no shell string)`);
+				}
+				if (
+					a.timeoutMs !== undefined &&
+					(typeof a.timeoutMs !== "number" || a.timeoutMs < 100 || a.timeoutMs > 60_000)
+				) {
+					errors.push(`hooks.${event}[${index}].timeoutMs must be 100–60000`);
 				}
 			} else {
 				errors.push(`hooks.${event}[${index}].type must be webhook|file|command`);

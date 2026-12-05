@@ -19,7 +19,7 @@ export type HookEvent = "complete" | "fail" | "blocked";
 export type HookAction =
 	| { type: "webhook"; url: string; timeoutMs?: number }
 	| { type: "file"; path: string }
-	| { type: "command"; run: string[] };
+	| { type: "command"; run: string[]; timeoutMs?: number };
 
 export interface FlowHooks {
 	onComplete?: HookAction[];
@@ -58,6 +58,14 @@ export interface HookDispatchResult {
 
 const MAX_HOOKS_PER_EVENT = 5;
 const DEFAULT_WEBHOOK_TIMEOUT_MS = 5_000;
+/**
+ * Wall-clock budget for a command hook without an explicit timeoutMs (pi-agile-y0x.5).
+ * Terminal-cleanup hooks may need more than the default — the campaign onFail hook that
+ * releases a worktree passes timeoutMs: 60000 because a Windows AV/file-lock stall killed
+ * the cleanup mid-removal at the old hardcoded 30 s. Both values stay inside the
+ * 100–60000 ms rule that validateHookAction enforces.
+ */
+export const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
 
 /** Map run status → hook event (or undefined if no hook fires). */
 export function hookEventForStatus(status: string): HookEvent | undefined {
@@ -150,9 +158,8 @@ export function validateHookAction(action: unknown, index: number, event: string
 		if (typeof a.url !== "string" || !a.url.trim()) return `hooks.${event}[${index}].url is required`;
 		const err = validateWebhookUrl(a.url.trim());
 		if (err) return `hooks.${event}[${index}]: ${err}`;
-		if (a.timeoutMs !== undefined && (typeof a.timeoutMs !== "number" || a.timeoutMs < 100 || a.timeoutMs > 60_000)) {
-			return `hooks.${event}[${index}].timeoutMs must be 100–60000`;
-		}
+		const timeoutErr = validateHookTimeoutMs(a, index, event);
+		if (timeoutErr) return timeoutErr;
 		return null;
 	}
 	if (type === "file") {
@@ -166,9 +173,19 @@ export function validateHookAction(action: unknown, index: number, event: string
 		if (!Array.isArray(a.run) || a.run.length === 0 || !a.run.every((x) => typeof x === "string")) {
 			return `hooks.${event}[${index}].run must be a non-empty string array (no shell string)`;
 		}
+		const timeoutErr = validateHookTimeoutMs(a, index, event);
+		if (timeoutErr) return timeoutErr;
 		return null;
 	}
 	return `hooks.${event}[${index}].type must be webhook|file|command`;
+}
+
+/** The one timeout rule (100–60000 ms) shared by the webhook and command hook variants. */
+function validateHookTimeoutMs(a: Record<string, unknown>, index: number, event: string): string | null {
+	if (a.timeoutMs !== undefined && (typeof a.timeoutMs !== "number" || a.timeoutMs < 100 || a.timeoutMs > 60_000)) {
+		return `hooks.${event}[${index}].timeoutMs must be 100–60000`;
+	}
+	return null;
 }
 
 export function validateWebhookUrl(url: string): string | null {
@@ -233,7 +250,7 @@ async function dispatchOne(action: HookAction, payload: HookPayload, cwd: string
 		return;
 	}
 	if (action.type === "command") {
-		await runCommand(action.run, payload, cwd);
+		await runCommand(action.run, payload, cwd, action.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS);
 		return;
 	}
 }
@@ -276,7 +293,7 @@ function postWebhook(url: string, payload: HookPayload, timeoutMs: number): Prom
 	});
 }
 
-function runCommand(argv: string[], payload: HookPayload, cwd: string): Promise<void> {
+function runCommand(argv: string[], payload: HookPayload, cwd: string, timeoutMs: number): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const [cmd, ...args] = argv;
 		const child = spawn(cmd, args, {
@@ -293,7 +310,7 @@ function runCommand(argv: string[], payload: HookPayload, cwd: string): Promise<
 		const t = setTimeout(() => {
 			child.kill("SIGTERM");
 			reject(new Error("hook command timeout"));
-		}, 30_000);
+		}, timeoutMs);
 		child.on("error", (e) => {
 			clearTimeout(t);
 			reject(e);
