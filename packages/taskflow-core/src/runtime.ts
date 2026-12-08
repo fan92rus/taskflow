@@ -634,12 +634,30 @@ function unreplayableReason(state: RunState, phase: Phase): "context-sharing" | 
 	return undefined;
 }
 
+/** Phase state with live iteration accounting (issue fb75). store.ts's PhaseState
+ *  has no index signature and is out of scope, so the iteration fields live on this
+ *  runtime-local extension. saveRun serializes the whole state, so the fields reach
+ *  the run file the TUI polls without a persistence-layer change. */
+export interface PhaseStateWithIteration extends PhaseState {
+	/** Usage of the CURRENT attempt/iteration only — reset at iteration start,
+	 *  kept current from streamed usage while the attempt runs. */
+	iterationUsage?: UsageStats;
+	/** Start time of the current attempt/iteration (the `cur` time baseline). */
+	iterationStartedAt?: number;
+}
+
 function liveSink(state: RunState, phaseId: string, emitProgress: () => void): (l: LiveUpdate) => void {
+	// Baseline = the phase's cumulative usage at attempt start. Retry-path markers
+	// carry prior totals, so streamed updates must ADD to the baseline instead of
+	// replacing it — otherwise aggregateCost and overBudget would dip mid-retry.
+	const baseline = state.phases[phaseId]?.usage;
 	return (l: LiveUpdate) => {
-		const live = state.phases[phaseId];
+		const live = state.phases[phaseId] as PhaseStateWithIteration | undefined;
 		if (live) {
 			live.liveText = l.text;
-			live.usage = l.usage;
+			live.usage = baseline ? aggregateUsage([baseline, l.usage]) : l.usage;
+			// Current-attempt spend for the TUI's `cur` iteration metric.
+			live.iterationUsage = l.usage;
 			live.model = l.model;
 		}
 		emitProgress();
@@ -2565,18 +2583,28 @@ async function executePhaseInner(
 					const onBlockV: string = phase.onBlock ?? "halt";
 					const MAX_RETRY_DEPTH = 3;
 					let attempt = 0;
+					// Cumulative attempt accounting (issue fb75) — identical to the
+					// plain-gate loop below so neither path can reset the counters:
+					// `usage` grows with every attempt and `attempts` is the 1-based
+					// attempt number (the initial attempt counts as 1).
+					const gateBase = ps.attempts ?? 1;
+					let cumulativeUsage = ps.usage ?? emptyUsage();
 					while (onBlockV === "retry" && attempt < (phase.retry?.max ?? 1)) {
 						if (deps.signal?.aborted || overBudget(state).over) break;
 						attempt++;
 						// Keep the TUI honest during a score-gate retry too: the gate waits
 						// while upstream phases run, then becomes the active phase again.
+						// The marker carries the gate's cumulative usage so aggregateCost
+						// and overBudget never dip while the upstream retries run.
 						const waitingScoreGate = state.phases[phase.id];
-						state.phases[phase.id] = {
+						const waitingMarker: PhaseStateWithIteration = {
 							id: phase.id,
 							status: "pending",
 							...(waitingScoreGate?.model ? { model: waitingScoreGate.model } : {}),
 							...(waitingScoreGate?.attempts ? { attempts: waitingScoreGate.attempts } : {}),
+							...(ps.usage ? { usage: ps.usage } : {}),
 						};
+						state.phases[phase.id] = waitingMarker;
 						emitProgress();
 						if (_retryDepth < MAX_RETRY_DEPTH) {
 							const depsForUpstream = opts?.upstreamDeps ?? deps;
@@ -2591,28 +2619,49 @@ async function executePhaseInner(
 									startedAt: depStartedAt,
 									...(depPrior?.model ? { model: depPrior.model } : {}),
 									...(depPrior?.attempts ? { attempts: depPrior.attempts } : {}),
+								// Carry the dep's cumulative usage so aggregateCost and
+								// overBudget never dip while the upstream re-runs.
+								...(depPrior?.usage ? { usage: depPrior.usage } : {}),
 								};
 								emitProgress();
 								const dPs = await executePhase(d, state, depsForUpstream, prior, emitProgress, _retryDepth + 1, undefined);
-								state.phases[depId] = dPs.startedAt ? dPs : { ...dPs, startedAt: depStartedAt };
+								const depAttemptUsage = dPs.usage ?? emptyUsage();
+								const depFinal: PhaseStateWithIteration = dPs.startedAt ? { ...dPs, startedAt: depStartedAt } : dPs;
+								depFinal.usage = aggregateUsage([depPrior?.usage ?? emptyUsage(), depAttemptUsage]);
+								depFinal.iterationUsage = depAttemptUsage;
+								depFinal.iterationStartedAt = depStartedAt;
+								state.phases[depId] = depFinal;
 								emitProgress();
 							}
 						}
 						const retryScoreGatePrior = state.phases[phase.id];
-						state.phases[phase.id] = {
+						const gateAttemptStartedAt = Date.now();
+						// Live iteration stamp: the TUI shows `iter N/M` with the
+						// attempt's live spend while this attempt runs.
+						const scoreGateMarker: PhaseStateWithIteration = {
 							id: phase.id,
 							status: "running",
-							startedAt: Date.now(),
+							startedAt: gateAttemptStartedAt,
 							...(retryScoreGatePrior?.model ? { model: retryScoreGatePrior.model } : {}),
 							...(retryScoreGatePrior?.attempts ? { attempts: retryScoreGatePrior.attempts } : {}),
+							...(ps.usage ? { usage: ps.usage } : {}),
+							attempts: gateBase + attempt,
+							iterationUsage: emptyUsage(),
+							iterationStartedAt: gateAttemptStartedAt,
 						};
+						state.phases[phase.id] = scoreGateMarker;
 						emitProgress();
-						const prevAttempts = ps.attempts ?? 0;
+						const prevUsage = cumulativeUsage;
 						ps = await evaluateScore();
-						ps.attempts = prevAttempts + (ps.attempts ?? 0);
+						const attemptUsage = ps.usage ?? emptyUsage();
+						const psIter: PhaseStateWithIteration = ps;
+						psIter.usage = aggregateUsage([prevUsage, attemptUsage]);
+						cumulativeUsage = psIter.usage;
+						psIter.iterationUsage = attemptUsage;
+						psIter.iterationStartedAt = gateAttemptStartedAt;
+						psIter.attempts = gateBase + attempt;
 						if (ps.gate?.verdict !== "block" || overBudget(state).over) break;
 					}
-					if (attempt > 0) ps.attempts = Math.max(ps.attempts ?? 0, attempt);
 				}
 				recordCache(cc, ps);
 				return ps;
@@ -2701,20 +2750,28 @@ async function executePhaseInner(
 			const MAX_RETRY_DEPTH = 3;
 			let attempt = 0;
 			let gatePs = ps;
+			// Cumulative attempt accounting (issue fb75) — identical to the
+			// score-gate loop above so neither path can reset the counters.
+			const gateBase = ps.attempts ?? 1;
+			let cumulativeUsage = ps.usage ?? emptyUsage();
 			while (onBlockV === "retry" && attempt < (phase.retry?.max ?? 1)) {
 				// H1: guard against unbounded spend and user abort
 				if (deps.signal?.aborted || overBudget(state).over) break;
 				attempt++;
 				// The gate is waiting while its upstream phases are retried. Clear the
 				// previous attempt's live text so the TUI cannot keep showing the old
-				// reviewer message as the active one during the transition.
+				// reviewer message as the active one during the transition. The marker
+				// carries the gate's cumulative usage so aggregateCost and overBudget
+				// never dip while the upstream retries run.
 				const waitingGate = state.phases[phase.id];
-				state.phases[phase.id] = {
+				const waitingMarker: PhaseStateWithIteration = {
 					id: phase.id,
 					status: "pending",
 					...(waitingGate?.model ? { model: waitingGate.model } : {}),
 					...(waitingGate?.attempts ? { attempts: waitingGate.attempts } : {}),
+					...(gatePs.usage ? { usage: gatePs.usage } : {}),
 				};
+				state.phases[phase.id] = waitingMarker;
 				emitProgress();
 				// H2: cap nested retry depth to prevent exponential re-execution
 				// when a gate's upstream dependency is itself a gate with onBlock:retry
@@ -2739,10 +2796,18 @@ async function executePhaseInner(
 							startedAt: depStartedAt,
 							...(depPrior?.model ? { model: depPrior.model } : {}),
 							...(depPrior?.attempts ? { attempts: depPrior.attempts } : {}),
+							// Carry the dep's cumulative usage so aggregateCost and
+							// overBudget never dip while the upstream re-runs.
+							...(depPrior?.usage ? { usage: depPrior.usage } : {}),
 						};
 						emitProgress();
 						const dPs = await executePhase(d, state, depsForUpstream, prior, emitProgress, _retryDepth + 1, undefined);
-						state.phases[depId] = dPs.startedAt ? dPs : { ...dPs, startedAt: depStartedAt };
+						const depAttemptUsage = dPs.usage ?? emptyUsage();
+						const depFinal: PhaseStateWithIteration = dPs.startedAt ? { ...dPs, startedAt: depStartedAt } : dPs;
+						depFinal.usage = aggregateUsage([depPrior?.usage ?? emptyUsage(), depAttemptUsage]);
+						depFinal.iterationUsage = depAttemptUsage;
+						depFinal.iterationStartedAt = depStartedAt;
+						state.phases[depId] = depFinal;
 						emitProgress();
 					}
 				}
@@ -2752,20 +2817,34 @@ async function executePhaseInner(
 				const retryIH = cacheKeys(cc, [phase.id, agentName, phase.model ?? "", retryTask]).key;
 				// Mark the gate itself as the active phase before streaming its retry.
 				const retryGatePrior = state.phases[phase.id];
-				state.phases[phase.id] = {
+				const gateAttemptStartedAt = Date.now();
+				// Live iteration stamp: the TUI shows `iter N/M` with the attempt's
+				// live spend while this attempt runs.
+				const gateMarker: PhaseStateWithIteration = {
 					id: phase.id,
 					status: "running",
-					startedAt: Date.now(),
+					startedAt: gateAttemptStartedAt,
 					...(retryGatePrior?.model ? { model: retryGatePrior.model } : {}),
 					...(retryGatePrior?.attempts ? { attempts: retryGatePrior.attempts } : {}),
+					...(gatePs.usage ? { usage: gatePs.usage } : {}),
+					attempts: gateBase + attempt,
+					iterationUsage: emptyUsage(),
+					iterationStartedAt: gateAttemptStartedAt,
 				};
+				state.phases[phase.id] = gateMarker;
 				emitProgress();
 				const retryR = await runOne(agentName, retryTask, liveSink(state, phase.id, emitProgress), undefined, contractCheck);
 				gatePs = resultToPhaseState(phase.id, retryR, retryIH, parseJson);
+				const attemptUsage = retryR.usage ?? emptyUsage();
+				const gateIter: PhaseStateWithIteration = gatePs;
+				gateIter.usage = aggregateUsage([cumulativeUsage, attemptUsage]);
+				cumulativeUsage = gateIter.usage;
+				gateIter.iterationUsage = attemptUsage;
+				gateIter.iterationStartedAt = gateAttemptStartedAt;
 				if (gatePs.status === "done") gatePs.gate = parseGateVerdict(retryR.output);
 				if (gatePs.gate?.verdict !== "block" || overBudget(state).over) break;
 			}
-			gatePs.attempts = (ps.attempts ?? 0) + attempt;
+			gatePs.attempts = gateBase + attempt;
 			recordCache(cc, gatePs);
 			return gatePs;
 		}
@@ -3440,6 +3519,16 @@ async function executePhaseInner(
 				break;
 			}
 			iterations = i;
+			// Live iteration stamp (issue fb75): the TUI shows `iter i/maxIters` with
+			// this iteration's spend/time while it runs. The main loop stamped
+			// startedAt once for the whole phase, so the iteration needs its own
+			// start time and usage snapshot.
+			const liveIter = state.phases[phase.id] as PhaseStateWithIteration | undefined;
+			if (liveIter) {
+				liveIter.attempts = i;
+				liveIter.iterationStartedAt = Date.now();
+				liveIter.iterationUsage = emptyUsage();
+			}
 			// Assemble the reflexion summary for this iteration (fail-open: a
 			// reflexion assembly bug must never sink the phase).
 			let reflexionStr: string | undefined;
@@ -3477,8 +3566,13 @@ async function executePhaseInner(
 			// budget guard (overBudget reads state.phases[*].usage) sees the loop's
 			// accrual mid-phase — otherwise each iteration would overwrite the last
 			// and a reflexion loop could spend past the ceiling unnoticed.
-			const livePs = state.phases[phase.id];
-			if (livePs) livePs.usage = aggregateUsage(usages);
+			const livePs = state.phases[phase.id] as PhaseStateWithIteration | undefined;
+			if (livePs) {
+				livePs.usage = aggregateUsage(usages);
+				// `cur` metric: this iteration's spend only (liveSink keeps it current
+				// during streaming; this stamp covers runs with no live updates).
+				livePs.iterationUsage = r.usage;
+			}
 			if (isFailed(r)) {
 				// Reflexion mode: a body failure becomes feedback for the next
 				// iteration instead of terminating the loop. Timeout, abort, and an

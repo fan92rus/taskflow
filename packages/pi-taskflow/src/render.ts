@@ -8,8 +8,8 @@
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { type UsageStats } from "taskflow-core";
-import type { PhaseState, RunState } from "taskflow-core";
-import { dependenciesOf, type Phase, topoLayers } from "taskflow-core";
+import type { PhaseState, PhaseStateWithIteration, RunState } from "taskflow-core";
+import { dependenciesOf, LOOP_DEFAULT_MAX_ITERATIONS, LOOP_HARD_MAX_ITERATIONS, type Phase, topoLayers } from "taskflow-core";
 
 // Single-width glyphs (Geometric Shapes / check marks) — keep columns aligned.
 const ICON: Record<PhaseState["status"], { ch: string; color: string }> = {
@@ -99,6 +99,45 @@ function runElapsed(state: RunState): number {
 	return Math.max(0, max - min);
 }
 
+/** Total attempts an iterative phase definition allows: loops cap at maxIterations
+ *  (same clamp as the runtime); retrying gates at retry.max + 1 (the initial attempt
+ *  plus retries). Non-iterative phases return undefined. */
+function iterativeAttemptCap(phase: Phase): number | undefined {
+	const type = phase.type ?? "agent";
+	if (type === "loop") {
+		const raw = phase.maxIterations ?? LOOP_DEFAULT_MAX_ITERATIONS;
+		return Math.max(1, Math.min(LOOP_HARD_MAX_ITERATIONS, Math.floor(raw)));
+	}
+	if (type === "gate" && phase.onBlock === "retry") return (phase.retry?.max ?? 1) + 1;
+	return undefined;
+}
+
+/** The running iterative phase the header metrics describe: the first in DAG
+ *  order; the iteration number is max(attempts) across all active iterative
+ *  phases (a gate and its upstream share the retry-loop number). Null on the
+ *  first iteration — the header stays current until a second attempt starts. */
+function selectIterationMetrics(state: RunState, orderedPhases: Phase[]): {
+	phase: Phase;
+	ps: PhaseStateWithIteration;
+	n: number;
+	m: number;
+	shared: boolean;
+} | null {
+	const active: Array<{ phase: Phase; ps: PhaseStateWithIteration; cap: number }> = [];
+	for (const phase of orderedPhases) {
+		const ps = state.phases[phase.id];
+		if (!ps || ps.status !== "running") continue;
+		const cap = iterativeAttemptCap(phase);
+		if (cap === undefined) continue;
+		active.push({ phase, ps, cap });
+	}
+	if (active.length === 0) return null;
+	const selected = active[0];
+	const n = Math.max(...active.map((a) => a.ps.attempts ?? 1));
+	if (n < 2 || selected.cap < 2) return null;
+	return { phase: selected.phase, ps: selected.ps, n, m: selected.cap, shared: active.length > 1 };
+}
+
 export function summarizeRun(state: RunState): string {
 	const phases = Object.values(state.phases);
 	const done = phases.filter((p) => p.status === "done").length;
@@ -167,6 +206,11 @@ function phaseDetailInner(phase: Phase, ps: PhaseState | undefined, theme: Theme
 		}
 		let s = roleLabel;
 		if (cost) s += `  ${cost}`;
+		// Active iterative phase (issue fb75): live iteration number, same
+		// second-iteration rule as the header metrics.
+		if (iterativeAttemptCap(phase) !== undefined && ps.attempts && ps.attempts >= 2) {
+			s += theme.fg("warning", `  ↻${ps.attempts}`);
+		}
 		if (time) s += `  ${time}`;
 		if (ps.warnings?.length) s += theme.fg("warning", `  ⚠${ps.warnings.length}`);
 		return s;
@@ -259,8 +303,9 @@ function phaseDetailInner(phase: Phase, ps: PhaseState | undefined, theme: Theme
 	return s;
 }
 
-/** Header line: status glyph + name + compact totals. */
-function headerLine(state: RunState, theme: Theme): string {
+/** Header line: status glyph + name + compact totals. `orderedPhases` is the
+ *  DAG-ordered phase list used to pick the iteration-metrics subject. */
+function headerLine(state: RunState, theme: Theme, orderedPhases: Phase[]): string {
 	const phases = Object.values(state.phases);
 	const done = phases.filter((p) => p.status === "done").length;
 	const failed = phases.filter((p) => p.status === "failed").length;
@@ -285,6 +330,20 @@ function headerLine(state: RunState, theme: Theme): string {
 	if (running) line += theme.fg("warning", ` · ${running}▸`);
 	if (failed) line += theme.fg("error", ` · ${failed}✗`);
 	if (state.status === "blocked") line += theme.fg("error", " · blocked");
+	const sel = selectIterationMetrics(state, orderedPhases);
+	if (sel) {
+		// Second iteration onward: the tail carries the iteration metrics in ONE
+		// line (issue fb75) — iter N/M, current-attempt cost/time, run totals and
+		// the declared budget — replacing the plain cost/elapsed tail.
+		const usd = (c: number): string => (c >= 0.01 ? `$${c.toFixed(2)}` : `$${c.toFixed(4)}`);
+		const cur = sel.ps.iterationStartedAt
+			? ` · cur ${usd(sel.ps.iterationUsage?.cost ?? 0)}/${elapsed(Date.now() - sel.ps.iterationStartedAt)}`
+			: "";
+		const total = ` · total ${usd(aggregateCost(state))}/${elapsed(runElapsed(state))}`;
+		const budgetPart = state.def.budget?.maxUSD !== undefined ? ` · budget $${state.def.budget.maxUSD}` : "";
+		line += theme.fg("muted", ` · ${sel.shared ? `${sel.phase.id} ` : ""}iter ${sel.n}/${sel.m}${cur}${total}${budgetPart}`);
+		return line;
+	}
 	const cost = aggregateCost(state);
 	const budget = state.def.budget;
 	if (budget?.maxUSD !== undefined) line += theme.fg("muted", ` · $${cost >= 0.01 ? cost.toFixed(2) : cost.toFixed(4)}/$${budget.maxUSD}`);
@@ -320,7 +379,13 @@ export function renderProgress(state: RunState, theme: Theme): string {
 	const layers = topoLayers(phases);
 	const rendered = new Set<string>();
 
-	let text = headerLine(state, theme);
+	// DAG-ordered phase list for the header's iteration-metrics selection.
+	const orderedPhases: Phase[] = [];
+	for (const layer of layers) {
+		orderedPhases.push(...[...layer].sort((a, b) => (defIndex.get(a.id) ?? 0) - (defIndex.get(b.id) ?? 0)));
+	}
+
+	let text = headerLine(state, theme, orderedPhases);
 
 	const renderRow = (phase: Phase, rail: string, prevLayerIds: Set<string>) => {
 		const ps = state.phases[phase.id];

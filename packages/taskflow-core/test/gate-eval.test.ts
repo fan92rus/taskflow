@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { executeTaskflow, type RuntimeDeps } from "../src/runtime.ts";
+import { executeTaskflow, type PhaseStateWithIteration, type RuntimeDeps } from "../src/runtime.ts";
 import type { RunState } from "../src/store.ts";
 import type { AgentConfig } from "../src/agents.ts";
 import type { RunResult } from "../src/runner-core.ts";
@@ -36,6 +36,11 @@ function mockRunResult(output: string): RunResult {
 		stderr: "",
 		usage: emptyUsage(),
 	};
+}
+
+/** Run result carrying a cost, so retry accounting assertions have real numbers. */
+function mockRunResultWithCost(output: string, cost: number): RunResult {
+	return { ...mockRunResult(output), usage: { ...emptyUsage(), cost } };
 }
 
 // ---------------------------------------------------------------------------
@@ -257,6 +262,166 @@ test("onBlock:retry — retried phases expose accurate live statuses for the TUI
 	assert.equal(result.ok, true);
 	assert.equal(sawRetryProd, true, "the retried upstream phase must have been observed");
 	assert.equal(sawRetryGate, true, "the retried gate must have been observed");
+});
+
+test("onBlock:retry — accounting is cumulative: usage never drops, attempts not reset, iterationUsage = last attempt only", async () => {
+	// Issue fb75: the retry paths used to overwrite the phase with a fresh
+	// PhaseState whose usage/attempts came only from the current run, so the
+	// counter restarted and aggregateCost/overBudget undercounted spent money.
+	const def = {
+		name: "retry-accounting",
+		phases: [
+			{ id: "prod", type: "agent", task: "produce-report" },
+			{
+				id: "check",
+				type: "gate",
+				task: "gate-task",
+				dependsOn: ["prod"],
+				onBlock: "retry" as const,
+				retry: { max: 1 },
+			},
+			{ id: "final", type: "agent", task: "ship", dependsOn: ["check"], final: true },
+		],
+	};
+	const state: RunState = mkState(def, "retry-accounting-m1");
+	let gateAttempt = 0;
+	let midRetryAttempts: number | undefined;
+	let midRetryUsageCost: number | undefined;
+	const deps: RuntimeDeps = {
+		cwd: "/tmp",
+		agents: [dummyAgent],
+		runTask: async (_cwd, _agents, _an, task) => {
+			if (task.includes("gate-task")) {
+				gateAttempt++;
+				if (gateAttempt === 2) {
+					// Attempt-start marker state: attempts stamped (1-based attempt
+					// number), usage carried so the aggregate never dips mid-retry.
+					midRetryAttempts = state.phases["check"]?.attempts;
+					midRetryUsageCost = state.phases["check"]?.usage?.cost;
+				}
+				return mockRunResultWithCost(gateAttempt === 1 ? "VERDICT: BLOCK needs work" : "VERDICT: PASS", gateAttempt === 1 ? 0.03 : 0.01);
+			}
+			if (task.includes("produce-report")) {
+				if (gateAttempt === 1) {
+					// The retried upstream marker must carry its prior usage.
+					assert.equal(state.phases["prod"]?.usage?.cost, 0.02, "retried upstream marker carries prior usage");
+				}
+				return mockRunResultWithCost(gateAttempt === 0 ? "v1" : "v2 (improved)", 0.02);
+			}
+			return mockRunResultWithCost(task, 0);
+		},
+	};
+	const result = await executeTaskflow(state, deps);
+	assert.equal(result.ok, true);
+	assert.equal(gateAttempt, 2, "the gate must have run exactly twice (initial + 1 retry)");
+	assert.equal(midRetryAttempts, 2, "attempts stamped at attempt start (1-based attempt number)");
+	assert.ok((midRetryUsageCost ?? 0) >= 0.03, "the running-gate marker carries prior cumulative usage (no dip)");
+	const check: PhaseStateWithIteration = state.phases["check"]!;
+	assert.equal(check.usage?.cost, 0.04, "phase usage is cumulative across all attempts");
+	assert.equal(check.attempts, 2, "attempts not reset by the gate retry");
+	assert.equal(check.iterationUsage?.cost, 0.01, "iterationUsage is the last attempt's cost only");
+	assert.ok(typeof check.iterationStartedAt === "number" && check.iterationStartedAt > 0, "iterationStartedAt stamped at attempt start");
+	const prod: PhaseStateWithIteration = state.phases["prod"]!;
+	assert.equal(prod.usage?.cost, 0.04, "retried upstream usage is cumulative too (0.02 + 0.02)");
+	assert.equal(prod.iterationUsage?.cost, 0.02, "upstream iterationUsage is its last attempt only");
+});
+
+test("onBlock:retry — score-gate retry accounting matches the plain-gate path", async () => {
+	// The contract requires BOTH gate paths to accumulate identically; a parity
+	// test here keeps them from drifting apart (the reset bug lived in both).
+	// The judge path is used because its task embeds the target text, so each
+	// re-score builds a distinct cache key and actually re-runs.
+	let genCalls = 0;
+	let judgeCalls = 0;
+	const def = {
+		name: "score-retry-accounting",
+		phases: [
+			{ id: "gen", type: "agent", task: "produce attempt" },
+			{
+				id: "check",
+				type: "gate",
+				dependsOn: ["gen"],
+				onBlock: "retry" as const,
+				retry: { max: 1 },
+				score: {
+					target: "{steps.gen.output}",
+					scorers: [{ type: "contains", value: "NEVER_MATCHES" }],
+					judge: { task: "judge-task" },
+				},
+			},
+		],
+	};
+	const state: RunState = mkState(def, "score-retry-accounting-m1");
+	let midRetryAttempts: number | undefined;
+	let midRetryUsageCost: number | undefined;
+	const deps: RuntimeDeps = {
+		cwd: "/tmp",
+		agents: [dummyAgent],
+		runTask: async (_cwd, _agents, _an, task) => {
+			if (task.includes("judge-task")) {
+				judgeCalls++;
+				if (judgeCalls === 2) {
+					midRetryAttempts = state.phases["check"]?.attempts;
+					midRetryUsageCost = state.phases["check"]?.usage?.cost;
+				}
+				return mockRunResultWithCost(judgeCalls === 1 ? "VERDICT: BLOCK" : "VERDICT: PASS", judgeCalls === 1 ? 0.03 : 0.01);
+			}
+			genCalls++;
+			return mockRunResultWithCost(genCalls >= 2 ? "revised output" : "initial output", 0.02);
+		},
+	};
+	const result = await executeTaskflow(state, deps);
+	assert.equal(result.ok, true, "gate must pass after the retry");
+	assert.equal(judgeCalls, 2, "the judge must have run exactly twice (initial + 1 retry)");
+	assert.equal(midRetryAttempts, 2, "score-gate stamps attempts at attempt start");
+	assert.ok((midRetryUsageCost ?? 0) >= 0.03, "score-gate retry marker carries prior usage");
+	const check: PhaseStateWithIteration = state.phases["check"]!;
+	assert.equal(check.usage?.cost, 0.04, "score-gate usage is cumulative across attempts");
+	assert.equal(check.attempts, 2, "score-gate attempts not reset by the retry");
+	assert.equal(check.iterationUsage?.cost, 0.01, "score-gate iterationUsage is the last attempt only");
+	const gen: PhaseStateWithIteration = state.phases["gen"]!;
+	assert.equal(gen.usage?.cost, 0.04, "score-gate upstream usage is cumulative too");
+});
+
+test("onBlock:retry — final block verdict leaves no stale running/pending gate marker", async () => {
+	// Issue item 4: a stale gate after retry must not look active. When the retry
+	// loop exits on a final block verdict, the gate marker must be terminal.
+	const def = {
+		name: "retry-stale-gate",
+		phases: [
+			{ id: "prod", type: "agent", task: "produce-report" },
+			{
+				id: "check",
+				type: "gate",
+				task: "gate-task",
+				dependsOn: ["prod"],
+				onBlock: "retry" as const,
+				retry: { max: 1 },
+			},
+		],
+	};
+	const state: RunState = mkState(def, "retry-stale-gate-m1");
+	let gateAttempt = 0;
+	const deps: RuntimeDeps = {
+		cwd: "/tmp",
+		agents: [dummyAgent],
+		runTask: async (_cwd, _agents, _an, task) => {
+			if (task.includes("gate-task")) {
+				gateAttempt++;
+				return mockRunResultWithCost("VERDICT: BLOCK", gateAttempt === 1 ? 0.03 : 0.01);
+			}
+			return mockRunResultWithCost(task, 0.02);
+		},
+	};
+	const result = await executeTaskflow(state, deps);
+	assert.equal(result.ok, false, "a final block verdict halts the run");
+	assert.equal(gateAttempt, 2);
+	const check = state.phases["check"]!;
+	assert.notEqual(check.status, "running", "the gate must not be left running after the retry loop exits");
+	assert.notEqual(check.status, "pending", "the gate must not be left waiting after the retry loop exits");
+	assert.equal(check.gate?.verdict, "block");
+	assert.equal(check.usage?.cost, 0.04, "cumulative usage survives the block exit");
+	assert.notEqual(state.phases["prod"]?.status, "running", "the retried upstream must not be left running either");
 });
 
 test("onBlock:retry — max retries exhausted → halts", async () => {

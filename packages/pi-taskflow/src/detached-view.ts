@@ -8,7 +8,7 @@
  * the same observable rhythm as detached subagents.
  */
 
-import { loadRun as coreLoadRun, type RunState } from "taskflow-core";
+import { loadRun as coreLoadRun, type PhaseStateWithIteration, type RunState } from "taskflow-core";
 import { renderProgress, summarizeRun } from "./render.ts";
 
 export const DETACHED_RUN_RESULT_TYPE = "taskflow-run-result";
@@ -62,11 +62,16 @@ export interface DetachedRunView {
 	readonly finished: boolean;
 }
 
-/** Compact identity of what the widget renders; skips redundant repaints. */
+/** Compact identity of what the widget renders; skips redundant repaints.
+ *  Iteration fields are part of the key so an attempt-number bump (or a fresh
+ *  iteration snapshot) repaints even when usage and live text are unchanged. */
 function renderKey(state: RunState): string {
 	return JSON.stringify([
 		state.status,
-		Object.values(state.phases).map((p) => [p.id, p.status, p.usage?.input ?? 0, p.usage?.output ?? 0, p.liveText ?? ""]),
+		Object.values(state.phases).map((p) => {
+			const it: PhaseStateWithIteration = p;
+			return [p.id, p.status, p.usage?.input ?? 0, p.usage?.output ?? 0, p.liveText ?? "", it.attempts ?? 0, it.iterationStartedAt ?? 0, it.iterationUsage?.cost ?? 0];
+		}),
 		state.finalOutput ?? "",
 		state.flowName,
 		state.def.phases,
