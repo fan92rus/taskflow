@@ -2568,15 +2568,45 @@ async function executePhaseInner(
 					while (onBlockV === "retry" && attempt < (phase.retry?.max ?? 1)) {
 						if (deps.signal?.aborted || overBudget(state).over) break;
 						attempt++;
+						// Keep the TUI honest during a score-gate retry too: the gate waits
+						// while upstream phases run, then becomes the active phase again.
+						const waitingScoreGate = state.phases[phase.id];
+						state.phases[phase.id] = {
+							id: phase.id,
+							status: "pending",
+							...(waitingScoreGate?.model ? { model: waitingScoreGate.model } : {}),
+							...(waitingScoreGate?.attempts ? { attempts: waitingScoreGate.attempts } : {}),
+						};
+						emitProgress();
 						if (_retryDepth < MAX_RETRY_DEPTH) {
 							const depsForUpstream = opts?.upstreamDeps ?? deps;
 							for (const depId of phase.dependsOn ?? []) {
 								const d = state.def.phases.find((p) => p.id === depId);
 								if (!d) continue;
+								const depPrior = state.phases[depId];
+								const depStartedAt = Date.now();
+								state.phases[depId] = {
+									id: depId,
+									status: "running",
+									startedAt: depStartedAt,
+									...(depPrior?.model ? { model: depPrior.model } : {}),
+									...(depPrior?.attempts ? { attempts: depPrior.attempts } : {}),
+								};
+								emitProgress();
 								const dPs = await executePhase(d, state, depsForUpstream, prior, emitProgress, _retryDepth + 1, undefined);
-								state.phases[depId] = dPs;
+								state.phases[depId] = dPs.startedAt ? dPs : { ...dPs, startedAt: depStartedAt };
+								emitProgress();
 							}
 						}
+						const retryScoreGatePrior = state.phases[phase.id];
+						state.phases[phase.id] = {
+							id: phase.id,
+							status: "running",
+							startedAt: Date.now(),
+							...(retryScoreGatePrior?.model ? { model: retryScoreGatePrior.model } : {}),
+							...(retryScoreGatePrior?.attempts ? { attempts: retryScoreGatePrior.attempts } : {}),
+						};
+						emitProgress();
 						const prevAttempts = ps.attempts ?? 0;
 						ps = await evaluateScore();
 						ps.attempts = prevAttempts + (ps.attempts ?? 0);
@@ -2675,6 +2705,17 @@ async function executePhaseInner(
 				// H1: guard against unbounded spend and user abort
 				if (deps.signal?.aborted || overBudget(state).over) break;
 				attempt++;
+				// The gate is waiting while its upstream phases are retried. Clear the
+				// previous attempt's live text so the TUI cannot keep showing the old
+				// reviewer message as the active one during the transition.
+				const waitingGate = state.phases[phase.id];
+				state.phases[phase.id] = {
+					id: phase.id,
+					status: "pending",
+					...(waitingGate?.model ? { model: waitingGate.model } : {}),
+					...(waitingGate?.attempts ? { attempts: waitingGate.attempts } : {}),
+				};
+				emitProgress();
 				// H2: cap nested retry depth to prevent exponential re-execution
 				// when a gate's upstream dependency is itself a gate with onBlock:retry
 				if (_retryDepth < MAX_RETRY_DEPTH) {
@@ -2687,14 +2728,38 @@ async function executePhaseInner(
 					for (const depId of phase.dependsOn ?? []) {
 						const d = state.def.phases.find((p) => p.id === depId);
 						if (!d) continue;
+						// executePhase is called directly here, bypassing the main loop's
+						// running-phase marker. Stamp it ourselves or the TUI keeps showing
+						// the previous terminal status while the phase is actually running.
+						const depPrior = state.phases[depId];
+						const depStartedAt = Date.now();
+						state.phases[depId] = {
+							id: depId,
+							status: "running",
+							startedAt: depStartedAt,
+							...(depPrior?.model ? { model: depPrior.model } : {}),
+							...(depPrior?.attempts ? { attempts: depPrior.attempts } : {}),
+						};
+						emitProgress();
 						const dPs = await executePhase(d, state, depsForUpstream, prior, emitProgress, _retryDepth + 1, undefined);
-						state.phases[depId] = dPs;
+						state.phases[depId] = dPs.startedAt ? dPs : { ...dPs, startedAt: depStartedAt };
+						emitProgress();
 					}
 				}
 				const retryCtx = buildInterpolationContext(state, lastCompletedOutput(state, phase));
 				const retryText = interpolate(phase.task ?? "", retryCtx).text;
 				const retryTask = appendGateFormatSuffix(preRead + retryText, phase);
 				const retryIH = cacheKeys(cc, [phase.id, agentName, phase.model ?? "", retryTask]).key;
+				// Mark the gate itself as the active phase before streaming its retry.
+				const retryGatePrior = state.phases[phase.id];
+				state.phases[phase.id] = {
+					id: phase.id,
+					status: "running",
+					startedAt: Date.now(),
+					...(retryGatePrior?.model ? { model: retryGatePrior.model } : {}),
+					...(retryGatePrior?.attempts ? { attempts: retryGatePrior.attempts } : {}),
+				};
+				emitProgress();
 				const retryR = await runOne(agentName, retryTask, liveSink(state, phase.id, emitProgress), undefined, contractCheck);
 				gatePs = resultToPhaseState(phase.id, retryR, retryIH, parseJson);
 				if (gatePs.status === "done") gatePs.gate = parseGateVerdict(retryR.output);

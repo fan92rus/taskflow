@@ -209,6 +209,56 @@ test("onBlock:retry — gate blocks, upstream+gate re-execute once", async () =>
 	assert.ok(calls.filter((t) => t.includes("gate-task")).length >= 2, "gate ran at least twice");
 });
 
+test("onBlock:retry — retried phases expose accurate live statuses for the TUI", async () => {
+	const def = {
+		name: "retry-ui-state",
+		phases: [
+			{ id: "prod", type: "agent", task: "produce-report" },
+			{
+				id: "check",
+				type: "gate",
+				task: "gate-task",
+				dependsOn: ["prod"],
+				onBlock: "retry" as const,
+				retry: { max: 1 },
+			},
+			{ id: "final", type: "agent", task: "ship", dependsOn: ["check"], final: true },
+		],
+	};
+	const state: RunState = mkState(def, "retry-ui-state-m1");
+	let gateAttempt = 0;
+	let sawRetryProd = false;
+	let sawRetryGate = false;
+	const deps: RuntimeDeps = {
+		cwd: "/tmp",
+		agents: [dummyAgent],
+		runTask: async (_cwd, _agents, _an, task) => {
+			if (task.includes("gate-task")) {
+				gateAttempt++;
+				if (gateAttempt === 2) {
+					sawRetryGate = true;
+					assert.equal(state.phases["prod"]?.status, "done", "upstream must be done before the gate re-runs");
+					assert.equal(state.phases["check"]?.status, "running", "gate must be marked running on its retry attempt");
+					assert.ok(!state.phases["check"]?.liveText, "stale gate liveText must be cleared before re-running");
+				}
+				return mockRunResult(gateAttempt === 1 ? "VERDICT: BLOCK needs work" : "VERDICT: PASS");
+			}
+			if (task.includes("produce-report") && gateAttempt === 1) {
+				sawRetryProd = true;
+				assert.equal(state.phases["prod"]?.status, "running", "retried upstream phase must be marked running");
+				assert.equal(state.phases["check"]?.status, "pending", "gate must wait while upstream is retried");
+				assert.ok(!state.phases["check"]?.liveText, "stale gate liveText must be cleared while upstream retries");
+				return mockRunResult("v2 (improved)");
+			}
+			return mockRunResult(task);
+		},
+	};
+	const result = await executeTaskflow(state, deps);
+	assert.equal(result.ok, true);
+	assert.equal(sawRetryProd, true, "the retried upstream phase must have been observed");
+	assert.equal(sawRetryGate, true, "the retried gate must have been observed");
+});
+
 test("onBlock:retry — max retries exhausted → halts", async () => {
 	const def = {
 		name: "retry-exhaust",
