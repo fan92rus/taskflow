@@ -363,15 +363,26 @@ function piCompletionPolicy(terminalGraceMs: number): CompletionPolicy<PiEventAc
 	};
 }
 
-const PI_AGENT_END_HISTORY_PREFIX = '{"type":"agent_end","messages":[';
+// Pi's JSON event stream can emit one very large NDJSON record for data that
+// is NOT the authoritative answer: full session history on `agent_end`, tool
+// results, and lifecycle/activity events. The shared process runner caps a
+// single stdout line at 1 MiB and otherwise kills the phase. Discard only these
+// known-redundant shapes; a malformed/oversized assistant answer, an `error`
+// event, or any unknown record still fails closed via the protocol guard.
+const PI_OVERSIZED_DISCARD_PREFIXES = [
+	'{"type":"agent_end","messages":[',
+	'{"type":"message_end","message":{"role":"toolResult"',
+	'{"type":"message_start","message":{"role":"toolResult"',
+	'{"type":"message_update","message":{"role":"toolResult"',
+	'{"type":"tool_execution_',
+	'{"type":"tool_',
+	'{"type":"auto_retry_',
+	'{"type":"compaction_',
+	'{"type":"auto_compaction_',
+] as const;
 
-function canDiscardOversizedPiAgentEnd(acc: PiEventAccumulator, prefix: string): boolean {
-	return Boolean(
-		prefix.startsWith(PI_AGENT_END_HISTORY_PREFIX) &&
-			acc.finalText.trim() && acc.finalGeneration !== undefined &&
-			acc.finalGeneration === acc.generation && !acc.fatalError &&
-			acc.stopReason !== "error" && acc.stopReason !== "aborted" && acc.stopReason !== "toolUse",
-	);
+function canDiscardOversizedPiRecord(_acc: PiEventAccumulator, prefix: string): boolean {
+	return PI_OVERSIZED_DISCARD_PREFIXES.some((prefixMatch) => prefix.startsWith(prefixMatch));
 }
 
 function canonicalAllowlistedExtensions(settings: PiChildSettings): string[] {
@@ -570,7 +581,7 @@ export async function runAgentTask(
 			acc,
 			foldLine: foldPiEventLine,
 			completionPolicy: piCompletionPolicy(piChild.terminalGraceMs),
-			canDiscardOversizedLine: canDiscardOversizedPiAgentEnd,
+			canDiscardOversizedLine: canDiscardOversizedPiRecord,
 			onTerminalCommit: opts.onTerminalCommit,
 			requireTerminalEvent: true,
 			terminalEventLabel: "Pi agent_end/agent_settled",

@@ -845,6 +845,110 @@ test("Pi completion: oversized agent_end before a complete message_end still fai
 	}
 });
 
+test("Pi completion: oversized agent_end before the final answer is discarded until agent_settled", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tf-pi-oversized-agent-end-early-"));
+	const fakePi = path.join(dir, "fake-pi.mjs");
+	fs.writeFileSync(
+		fakePi,
+		`const emit=x=>process.stdout.write(JSON.stringify(x)+"\\n");\n` +
+			`emit({type:"agent_start"}); emit({type:"turn_start"});\n` +
+			`emit({type:"agent_end",messages:[{role:"user",content:[{type:"text",text:"x".repeat(${MAX_STDOUT_LINE_BYTES + 4096})}]}],willRetry:false});\n` +
+			`setTimeout(()=>{\n` +
+			`  emit({type:"message_end",message:{role:"assistant",content:[{type:"text",text:"LATE_DONE"}],stopReason:"stop"}});\n` +
+			`  emit({type:"agent_settled"});\n` +
+			`},20);\n` +
+			`setInterval(()=>{},1000);\n`,
+	);
+	const prevEntry = process.env.PI_TASKFLOW_PI_ENTRY;
+	delete process.env.PI_TASKFLOW_PI_BIN;
+	process.env.PI_TASKFLOW_PI_ENTRY = fakePi;
+	try {
+		const agents: AgentConfig[] = [
+			{ name: "t", description: "t", systemPrompt: "", source: "user", filePath: "" },
+		];
+		const result = await createPiSubagentRunner({
+			resourceProfile: "isolated",
+			extensions: [],
+			terminalGraceMs: 30,
+		}).runTask(dir, agents, "t", "early oversized history", { idleTimeoutMs: 10_000 });
+		assert.equal(result.exitCode, 0);
+		assert.equal(result.output, "LATE_DONE");
+		assert.equal(result.completionSource, "terminal-reap");
+		assert.match(result.stderr, /Discarded an oversized redundant host record/);
+	} finally {
+		if (prevEntry === undefined) delete process.env.PI_TASKFLOW_PI_ENTRY;
+		else process.env.PI_TASKFLOW_PI_ENTRY = prevEntry;
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("Pi completion: oversized toolResult record is discarded without losing the final answer", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tf-pi-oversized-tool-result-"));
+	const fakePi = path.join(dir, "fake-pi.mjs");
+	fs.writeFileSync(
+		fakePi,
+		`const emit=x=>process.stdout.write(JSON.stringify(x)+"\\n");\n` +
+			`emit({type:"agent_start"}); emit({type:"turn_start"});\n` +
+			`emit({type:"message_end",message:{role:"toolResult",content:[{type:"text",text:"x".repeat(${MAX_STDOUT_LINE_BYTES + 4096})}]}});\n` +
+			`emit({type:"message_end",message:{role:"assistant",content:[{type:"text",text:"DONE"}],stopReason:"stop"}});\n` +
+			`emit({type:"agent_settled"});\n`,
+	);
+	const prevEntry = process.env.PI_TASKFLOW_PI_ENTRY;
+	delete process.env.PI_TASKFLOW_PI_BIN;
+	process.env.PI_TASKFLOW_PI_ENTRY = fakePi;
+	try {
+		const agents: AgentConfig[] = [
+			{ name: "t", description: "t", systemPrompt: "", source: "user", filePath: "" },
+		];
+		const result = await createPiSubagentRunner({
+			resourceProfile: "isolated",
+			extensions: [],
+			terminalGraceMs: 30,
+		}).runTask(dir, agents, "t", "large tool result", { idleTimeoutMs: 10_000 });
+		assert.equal(result.exitCode, 0);
+		assert.equal(result.output, "DONE");
+		assert.ok(["terminal-reap", "process-exit"].includes(result.completionSource ?? ""));
+		assert.match(result.stderr, /Discarded an oversized redundant host record/);
+	} finally {
+		if (prevEntry === undefined) delete process.env.PI_TASKFLOW_PI_ENTRY;
+		else process.env.PI_TASKFLOW_PI_ENTRY = prevEntry;
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("Pi completion: oversized error record still fails closed", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tf-pi-oversized-error-"));
+	const fakePi = path.join(dir, "fake-pi.mjs");
+	fs.writeFileSync(
+		fakePi,
+		`const emit=x=>process.stdout.write(JSON.stringify(x)+"\\n");\n` +
+			`emit({type:"agent_start"}); emit({type:"turn_start"});\n` +
+			`emit({type:"error",message:"x".repeat(${MAX_STDOUT_LINE_BYTES + 4096})});\n` +
+			`emit({type:"message_end",message:{role:"assistant",content:[{type:"text",text:"DONE"}],stopReason:"stop"}});\n` +
+			`emit({type:"agent_settled"});\n`,
+	);
+	const prevEntry = process.env.PI_TASKFLOW_PI_ENTRY;
+	delete process.env.PI_TASKFLOW_PI_BIN;
+	process.env.PI_TASKFLOW_PI_ENTRY = fakePi;
+	try {
+		const agents: AgentConfig[] = [
+			{ name: "t", description: "t", systemPrompt: "", source: "user", filePath: "" },
+		];
+		const result = await createPiSubagentRunner({
+			resourceProfile: "isolated",
+			extensions: [],
+			terminalGraceMs: 30,
+		}).runTask(dir, agents, "t", "oversized error", { idleTimeoutMs: 10_000 });
+		assert.equal(isFailed(result), true);
+		assert.equal(result.completionSource, "protocol-error");
+		assert.match(result.errorMessage ?? "", /stdout record larger/i);
+	} finally {
+		if (prevEntry === undefined) delete process.env.PI_TASKFLOW_PI_ENTRY;
+		else process.env.PI_TASKFLOW_PI_ENTRY = prevEntry;
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("Pi completion: legacy agent_end without willRetry is accepted on clean exit but never used to reap", async () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tf-pi-agent-end-only-"));
 	const fakePi = path.join(dir, "fake-pi.mjs");
