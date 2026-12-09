@@ -135,6 +135,54 @@ test("detached view: a throwing sendUserMessage keeps the machine-visible result
 	assert.equal(view.finished, true, "the view still terminalizes");
 });
 
+test("detached view: a throwing sendMessage (stale ctx) cannot kill the poller", () => {
+	const terminals: any[] = [];
+	const widgets: Array<{ key: string; content: unknown }> = [];
+	const statuses: Array<{ key: string; text: string | undefined }> = [];
+	let wakeAttempts = 0;
+	const view = createDetachedRunView({
+		pi: {
+			sendMessage: () => { throw new Error("This extension ctx is stale after session replacement or reload"); },
+			sendUserMessage: () => { wakeAttempts += 1; },
+		},
+		ui: {
+			setWidget: (key: string, content: unknown) => widgets.push({ key, content }),
+			setStatus: (key: string, text: string | undefined) => statuses.push({ key, text }),
+		},
+		cwd: "/tmp",
+		runId: "view-run",
+		load: () => state("completed", { work: "done" }),
+		onTerminal: (event) => terminals.push(event),
+	});
+	assert.doesNotThrow(() => view.poll(), "a stale result ctx must not escape the timer callback");
+	assert.equal(terminals.length, 1, "the machine-visible terminal event is still emitted");
+	assert.equal(terminals[0]!.status, "completed");
+	assert.equal(wakeAttempts, 1, "the contained wake path still runs after a failed result send");
+	assert.equal(widgets.at(-1)!.content, undefined, "widget cleanup runs after a failed result send");
+	assert.equal(statuses.at(-1)!.text, undefined, "footer cleanup runs after a failed result send");
+	assert.equal(view.finished, true, "the view still terminalizes");
+});
+
+test("detached view: a throwing ui surface cannot kill the poller", () => {
+	const terminals: any[] = [];
+	const messages: any[] = [];
+	const view = createDetachedRunView({
+		pi: { sendMessage: (message: unknown) => messages.push(message) },
+		ui: {
+			setWidget: () => { throw new Error("This extension ctx is stale after session replacement or reload"); },
+			setStatus: () => { throw new Error("This extension ctx is stale after session replacement or reload"); },
+		},
+		cwd: "/tmp",
+		runId: "view-run",
+		load: () => state("completed", { work: "done" }),
+		onTerminal: (event) => terminals.push(event),
+	});
+	assert.doesNotThrow(() => view.poll(), "a stale ui ctx must not escape the timer callback");
+	assert.equal(terminals.length, 1, "the terminal event does not depend on widget cleanup");
+	assert.equal(messages.length, 1, "the terminal result is still posted");
+	assert.equal(view.finished, true);
+});
+
 test("detached view: idle session reserves wake; held reservation appends only", () => {
 	const sessionManager = { getSessionId: () => "reservation-test-session" };
 	const emit = (messages: unknown[]) => createDetachedRunView({

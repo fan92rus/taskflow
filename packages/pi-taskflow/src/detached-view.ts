@@ -96,6 +96,32 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 	let finished = false;
 	let sawState = false;
 	let lastKey = "";
+	let uiFailureLogged = false;
+	const describeError = (error: unknown): string => error instanceof Error ? error.message : String(error);
+	// The ui surface belongs to the tool call that created the view. A session
+	// replacement/reload invalidates that ctx while the poll timer is still alive;
+	// a stale ui must never escape the timer and kill the host process.
+	const paintWidget = (content: string[] | undefined, options?: { placement: "aboveEditor" | "belowEditor" }): void => {
+		try {
+			if (options) opts.ui.setWidget(widgetKey(opts.runId), content, options);
+			else opts.ui.setWidget(widgetKey(opts.runId), content);
+		} catch (uiError) {
+			if (!uiFailureLogged) {
+				uiFailureLogged = true;
+				console.error(`[taskflow] detached ui unavailable for ${opts.runId}: ${describeError(uiError)}`);
+			}
+		}
+	};
+	const setFooter = (text: string | undefined): void => {
+		try {
+			opts.ui.setStatus?.(widgetKey(opts.runId), text);
+		} catch (uiError) {
+			if (!uiFailureLogged) {
+				uiFailureLogged = true;
+				console.error(`[taskflow] detached ui unavailable for ${opts.runId}: ${describeError(uiError)}`);
+			}
+		}
+	};
 
 	const finish = (state: RunState | null): void => {
 		finished = true;
@@ -113,11 +139,18 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 		opts.onTerminal?.({ type: "run_terminal", runId: opts.runId, status, error, diagnostics: diagnostics ? diagnostics.split("\n").slice(0, 4) : [] });
 		const text = `Taskflow '${state?.flowName ?? opts.runId}' ${state?.status ?? "unknown"} (${summary}). Run id: ${opts.runId}${diagnostics ? `\n${diagnostics}` : ""}`;
 		if (opts.emitResult !== false) {
-			opts.pi.sendMessage({
-				customType: DETACHED_RUN_RESULT_TYPE,
-				content: [{ type: "text", text }],
-				details: { state, finalOutput: state?.finalOutput ?? "", runId: opts.runId },
-			}, { triggerTurn: false });
+			// pi itself is also a captured ctx: after a session reload the append can
+			// throw assertActive. Log and keep going — the run_terminal event above and
+			// the wake path below are the surviving delivery channels.
+			try {
+				opts.pi.sendMessage({
+					customType: DETACHED_RUN_RESULT_TYPE,
+					content: [{ type: "text", text }],
+					details: { state, finalOutput: state?.finalOutput ?? "", runId: opts.runId },
+				}, { triggerTurn: false });
+			} catch (resultError) {
+				console.error(`[taskflow] terminal result lost for ${opts.runId}: ${describeError(resultError)}`);
+			}
 			// Wake decision (83r): same pi.idle-wake.v1 reservation contract as pi-agile's
 			// leaf-wake. Coordination callbacks are untrusted (a stale ctx throws): contain
 			// them — a throw degrades to the no-wake append-only path. The latch is written
@@ -159,8 +192,8 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 				console.error(`[taskflow] terminal wake lost for ${opts.runId}: ${wakeError instanceof Error ? wakeError.message : String(wakeError)}`);
 			}
 		}
-		opts.ui.setWidget(widgetKey(opts.runId), undefined);
-		opts.ui.setStatus?.(widgetKey(opts.runId), undefined);
+		paintWidget(undefined);
+		setFooter(undefined);
 	};
 
 	const poll = (): void => {
@@ -173,8 +206,12 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 		}
 		if (!state) {
 			if (sawState) {
-				opts.onMissing?.();
-				finish(null);
+				try { opts.onMissing?.(); } catch (missingError) {
+					console.error(`[taskflow] missing-run callback failed for ${opts.runId}: ${describeError(missingError)}`);
+				}
+				try { finish(null); } catch (finishError) {
+					console.error(`[taskflow] terminal view failed for ${opts.runId}: ${describeError(finishError)}`);
+				}
 			}
 			return;
 		}
@@ -183,10 +220,14 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 		if (key !== lastKey) {
 			lastKey = key;
 			const lines = renderProgress(state, plainTheme).split("\n");
-			opts.ui.setWidget(widgetKey(opts.runId), lines, { placement: "belowEditor" });
-			opts.ui.setStatus?.(widgetKey(opts.runId), compactStatus(state, lines));
+			paintWidget(lines, { placement: "belowEditor" });
+			setFooter(compactStatus(state, lines));
 		}
-		if (state.status !== "running") finish(state);
+		if (state.status !== "running") {
+			try { finish(state); } catch (finishError) {
+				console.error(`[taskflow] terminal view failed for ${opts.runId}: ${describeError(finishError)}`);
+			}
+		}
 	};
 
 	return {
@@ -201,8 +242,8 @@ export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunVie
 		stop(): void {
 			finished = true;
 			if (timer !== undefined) clearTimer(timer);
-			opts.ui.setWidget(widgetKey(opts.runId), undefined);
-			opts.ui.setStatus?.(widgetKey(opts.runId), undefined);
+			paintWidget(undefined);
+			setFooter(undefined);
 		},
 		get finished(): boolean { return finished; },
 	};
