@@ -87,6 +87,18 @@ function errMessage(e: unknown): string {
 /** @internal */
 export type PhaseStatus = "pending" | "running" | "done" | "failed" | "skipped";
 
+/** Display-only projection of one nested `flow` phase. Never read by the
+ *  scheduler, cache, resume, graft promotion or final-output resolution. */
+export interface FlowChildSnapshot {
+	id: string;
+	status: PhaseStatus;
+	startedAt?: number;
+	endedAt?: number;
+	attempts?: number;
+	/** Collapsed, <=80-char activity line. Never an agent output or JSON. */
+	liveText?: string;
+}
+
 export interface PhaseState {
 	id: string;
 	status: PhaseStatus;
@@ -111,6 +123,9 @@ export interface PhaseState {
 	endedAt?: number;
 	/** Live fan-out progress for map/parallel phases. */
 	subProgress?: { done: number; total: number; running: number; failed: number };
+	/** Additive telemetry for renderers: child phases of a `flow` phase, in
+	 *  definition order. Display-only — no execution path consumes it. */
+	childSnapshot?: FlowChildSnapshot[];
 	/** Latest activity line from the running subagent(s). */
 	liveText?: string;
 	/** Gate verdict (gate phases only). */

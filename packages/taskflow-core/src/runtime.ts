@@ -49,6 +49,7 @@ export { parseGateVerdict };
 import { runCodeCompilesScorer } from "./scorer-runtime.ts";
 import { buildReflexionSummary, isContractViolation, REFLEXION_SENTINEL, type ReflexionInput } from "./reflexion.ts";
 import { hashInput, newRunId, type PhaseState, type RunState, runsDir } from "./store.ts";
+import { buildFlowChildSnapshot } from "./runtime/phases/flow-snapshot.ts";
 import { resolveFinalOutput } from "./final-output.ts";
 import { isQuiescentApprovalCheckpoint } from "./resume.ts";
 import { CacheStore, resolveFingerprint } from "./cache.ts";
@@ -3406,6 +3407,8 @@ async function executePhaseInner(
 					};
 					const cur = ph.find((p) => p.status === "running");
 					if (cur) live.liveText = `↳ ${cur.id}${cur.liveText ? `: ${cur.liveText}` : ""}`;
+					// Display-only telemetry: same progress path, no execution effect.
+					live.childSnapshot = buildFlowChildSnapshot(subState.def, subState.phases);
 					live.usage = aggregateUsage(ph.map((p) => p.usage ?? emptyUsage()));
 				}
 				emitProgress();
@@ -3449,6 +3452,9 @@ async function executePhaseInner(
 				running: 0,
 				failed: sp.filter((p) => p.status === "failed").length,
 			},
+			// Keep the display snapshot after the phase settles: the terminal
+			// PhaseState replaces the live row that carried progress updates.
+			childSnapshot: buildFlowChildSnapshot(subState.def, subState.phases),
 			error: subResult.ok
 				? undefined
 				: `sub-flow '${name}' ${subResult.state.status}${nestedFailure ? `: ${nestedFailure}` : ""}`,

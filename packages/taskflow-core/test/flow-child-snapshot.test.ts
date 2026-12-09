@@ -1,0 +1,130 @@
+/** Display-only child snapshot for a `flow` phase: populated from the existing
+ *  nested progress path, never from child outputs. */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { AgentConfig } from "../src/agents.ts";
+import type { RunResult } from "../src/runner-core.ts";
+import { executeTaskflow, type RuntimeDeps } from "../src/runtime.ts";
+import type { Taskflow } from "../src/schema.ts";
+import type { FlowChildSnapshot, RunState } from "../src/store.ts";
+import { emptyUsage } from "../src/usage.ts";
+
+const AGENTS: AgentConfig[] = [
+	{ name: "a", description: "test agent", systemPrompt: "", source: "user", filePath: "" },
+];
+
+function mkState(def: Taskflow): RunState {
+	return {
+		runId: "snapshot-run",
+		flowName: def.name,
+		def,
+		args: {},
+		status: "running",
+		phases: {},
+		createdAt: 0,
+		updatedAt: 0,
+		cwd: "/tmp",
+	};
+}
+
+test("flow child snapshot: progress path exposes def-ordered children without outputs", async () => {
+	const childDef: Taskflow = {
+		name: "children",
+		phases: [
+			{ id: "first", type: "agent", agent: "a", task: "one" },
+			{ id: "second", type: "agent", agent: "a", task: "two", dependsOn: ["first"], final: true },
+		],
+	};
+	const parent: Taskflow = {
+		name: "parent",
+		phases: [{ id: "flow", type: "flow", use: "children", final: true }],
+	};
+	const progress: FlowChildSnapshot[][] = [];
+	const deps: RuntimeDeps = {
+		cwd: "/tmp",
+		agents: AGENTS,
+		loadFlow: (name) => (name === "children" ? childDef : undefined),
+		persist: () => {},
+		onProgress: (state) => {
+			const snap = state.phases.flow?.childSnapshot;
+			if (snap) progress.push(snap);
+		},
+		runTask: async (_cwd, _agents, agentName, task, opts): Promise<RunResult> => {
+			// A long, multi-line activity tick: the snapshot must collapse and cap it.
+			opts.onLive?.({
+				text: `  alpha\nbeta   ${"z".repeat(120)}`,
+				usage: emptyUsage(),
+			});
+			return {
+				agent: agentName,
+				task,
+				exitCode: 0,
+				output: `SECRET_OUTPUT_FROM_${agentName}`,
+				stderr: "",
+				usage: { ...emptyUsage(), output: 10, turns: 1 },
+				stopReason: "end",
+			};
+		},
+	};
+
+	const res = await executeTaskflow(mkState(parent), deps);
+	assert.equal(res.ok, true, "flow should complete");
+	assert.ok(progress.length > 0, "at least one live progress tick with a snapshot");
+	const final = res.state.phases.flow?.childSnapshot;
+	assert.ok(final, "terminal flow phase keeps the display snapshot");
+	assert.deepEqual(
+		final.map((c) => c.id),
+		["first", "second"],
+		"children stay in definition order",
+	);
+	for (const child of [...final, ...progress.flat()]) {
+		assert.deepEqual(
+			Object.keys(child).filter((k) => /output|json/i.test(k)),
+			[],
+			"snapshot has no output/json fields",
+		);
+		if (child.liveText !== undefined) {
+			assert.ok(child.liveText.length <= 80, `liveText <= 80 chars: ${child.liveText.length}`);
+			assert.ok(!/[\n\r]/.test(child.liveText), "liveText is a single line");
+		}
+	}
+	assert.ok(
+		!JSON.stringify([...final, ...progress.flat()]).includes("SECRET_OUTPUT"),
+		"no child output leaked into the snapshot",
+	);
+	const seenLive = progress.flat().find((c) => c.liveText !== undefined);
+	assert.ok(seenLive?.liveText?.startsWith("alpha beta"), "liveText whitespace collapsed");
+});
+
+test("flow child snapshot: existing phase states without the field are unaffected", async () => {
+	const def: Taskflow = {
+		name: "parent",
+		phases: [{ id: "flow", type: "flow", use: "children", final: true }],
+	};
+	const childDef: Taskflow = {
+		name: "children",
+		phases: [{ id: "only", type: "agent", agent: "a", task: "one", final: true }],
+	};
+	const deps: RuntimeDeps = {
+		cwd: "/tmp",
+		agents: AGENTS,
+		loadFlow: (name) => (name === "children" ? childDef : undefined),
+		persist: () => {},
+		runTask: async (_cwd, _agents, agentName, task): Promise<RunResult> => ({
+			agent: agentName,
+			task,
+			exitCode: 0,
+			output: "ok",
+			stderr: "",
+			usage: emptyUsage(),
+			stopReason: "end",
+		}),
+	};
+	// A consumer reading an old state file sees `undefined`, never a thrown error.
+	const oldState = mkState(def);
+	oldState.phases.flow = { id: "flow", status: "done", subProgress: { done: 1, total: 1, running: 0, failed: 0 } };
+	assert.equal(oldState.phases.flow.childSnapshot, undefined);
+	const res = await executeTaskflow(mkState(def), deps);
+	assert.equal(res.ok, true);
+	assert.equal(res.state.phases.flow?.childSnapshot?.length, 1);
+});

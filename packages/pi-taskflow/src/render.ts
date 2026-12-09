@@ -8,7 +8,7 @@
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { type UsageStats } from "taskflow-core";
-import type { PhaseState, PhaseStateWithIteration, RunState } from "taskflow-core";
+import type { FlowChildSnapshot, PhaseState, PhaseStateWithIteration, RunState } from "taskflow-core";
 import { dependenciesOf, LOOP_DEFAULT_MAX_ITERATIONS, LOOP_HARD_MAX_ITERATIONS, type Phase, topoLayers } from "taskflow-core";
 
 // Single-width glyphs (Geometric Shapes / check marks) — keep columns aligned.
@@ -366,6 +366,37 @@ function railGlyph(i: number, size: number): string {
 	return "├";
 }
 
+/** Nested-flow display window: <=12 rows are all shown; beyond that only a
+ *  5/5 window around the focus child (first running, else the last child). */
+const FLOW_CHILDREN_ALL = 12;
+const FLOW_CHILD_SIDE = 5;
+const FLOW_CHILD_MAX_ROWS = FLOW_CHILD_SIDE * 2 + 1;
+
+function flowChildLines(snapshot: FlowChildSnapshot[], theme: Theme): string[] {
+	if (snapshot.length === 0) return [];
+	const running = snapshot.findIndex((c) => c.status === "running");
+	const focus = running >= 0 ? running : snapshot.length - 1;
+	let start = 0;
+	let end = snapshot.length;
+	if (snapshot.length > FLOW_CHILDREN_ALL) {
+		start = Math.max(0, focus - FLOW_CHILD_SIDE);
+		end = Math.min(snapshot.length, start + FLOW_CHILD_MAX_ROWS);
+	}
+	const rows = snapshot.slice(start, end);
+	const idWidth = Math.max(...rows.map((c) => c.id.length));
+	const lines: string[] = [];
+	if (start > 0) lines.push(`        ${theme.fg("dim", `… ${start} earlier`)}`);
+	for (const child of rows) {
+		const detail = child.liveText ? `  ${theme.fg("dim", "↳ ")}${theme.fg("muted", child.liveText)}` : "";
+		lines.push(
+			`      ${icon(child.status, theme)} ${theme.fg("text", child.id.padEnd(idWidth))}${detail}`,
+		);
+	}
+	const later = snapshot.length - end;
+	if (later > 0) lines.push(`        ${theme.fg("dim", `… ${later} later`)}`);
+	return lines;
+}
+
 /** The full dense progress block (header + DAG-ordered phase rows). */
 export function renderProgress(state: RunState, theme: Theme): string {
 	const phases = state.def.phases;
@@ -418,6 +449,11 @@ export function renderProgress(state: RunState, theme: Theme): string {
 			const msg = ps.liveText.replace(/\s+/g, " ").trim();
 			const snip = msg.length > 88 ? `${msg.slice(0, 88)}…` : msg;
 			text += `\n${indent}${theme.fg("dim", "› ")}${theme.fg("muted", snip)}`;
+		}
+		// Display-only nested rows for a flow phase. States without the additive
+		// snapshot field render exactly as before.
+		if (phase.type === "flow" && ps?.childSnapshot) {
+			for (const line of flowChildLines(ps.childSnapshot, theme)) text += `\n${line}`;
 		}
 		rendered.add(phase.id);
 	};
