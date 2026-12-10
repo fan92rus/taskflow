@@ -997,11 +997,11 @@ export default function (pi: ExtensionAPI) {
 				}
 				// Schema validation first so a malformed graph gives a clean error
 				// rather than a half-rendered diagram.
-				const vr = validateTaskflow(def, { cwd: ctx.cwd ? String(ctx.cwd) : undefined });
+				const vr = validateTaskflow(def, { cwd: ctx.cwd ? String(ctx.cwd) : undefined, resolveFlow: resolveSavedFlow(ctx.cwd) });
 				if (!vr.ok) {
 					return errorResult(action, `Schema validation failed:\n${vr.errors.join("\n")}`);
 				}
-				const compiled = compileTaskflow(def);
+				const compiled = compileTaskflow(def, { resolveFlow: resolveSavedFlow(ctx.cwd) });
 				return {
 					content: [{ type: "text", text: compiled.markdown }],
 					details: { action } satisfies TaskflowDetails,
@@ -1042,11 +1042,11 @@ export default function (pi: ExtensionAPI) {
 					return errorResult(action, "Provide 'define' (DSL) or 'name' (saved flow) to compile to IR.");
 				}
 				// Schema validation first so a malformed graph gives a clean error.
-				const vr = validateTaskflow(def, { cwd: ctx.cwd ? String(ctx.cwd) : undefined });
+				const vr = validateTaskflow(def, { cwd: ctx.cwd ? String(ctx.cwd) : undefined, resolveFlow: resolveSavedFlow(ctx.cwd) });
 				if (!vr.ok) {
 					return errorResult(action, `Schema validation failed:\n${vr.errors.join("\n")}`);
 				}
-				const ir = await compileTaskflowToIR(def) as TaskflowIR;
+				const ir = await compileTaskflowToIR(def, { resolveFlow: resolveSavedFlow(ctx.cwd) }) as TaskflowIR;
 				return {
 					content: [{ type: "text", text: formatFlowIR(ir) }],
 					details: { action } satisfies TaskflowDetails,

@@ -250,6 +250,26 @@ test("compileTaskflowToIR: declaredDeps mirror inject/emits", async () => {
 	assert.deepEqual(ir.meta.declaredDeps.audit, { reads: ["scout"], writes: ["audit"] });
 });
 
+test("compileTaskflowToIR: resolveFlow clears the advisory warning for a stored flow{use} child", async () => {
+	const f = flow([{ id: "child", type: "flow", use: "child-fixture", final: true } as Phase]);
+	const without = await compileTaskflowToIR(f);
+	assert.ok(
+		without.warnings.some((w) => /cannot be resolved statically/.test(w.message)),
+		"without a loader the child stays an unknown boundary",
+	);
+
+	const withChild = await compileTaskflowToIR(f, {
+		resolveFlow: (name) => name === "child-fixture"
+			? { name, phases: [{ id: "work", type: "script", run: "true", final: true }] }
+			: undefined,
+	});
+	assert.equal(
+		withChild.warnings.some((w) => /cannot be resolved statically/.test(w.message)),
+		false,
+		"a stored child must be resolved by FlowIR compile",
+	);
+});
+
 test("compileTaskflowToFlowIR: emits edges + condRef for when", () => {
 	const f = flow([
 		agent("x"),

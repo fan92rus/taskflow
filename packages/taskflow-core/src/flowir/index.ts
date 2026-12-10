@@ -17,6 +17,7 @@
  */
 
 import type { Taskflow } from "../schema.ts";
+import type { ComposedEffectFlowLike } from "../effects/validate.ts";
 import { compileTaskflowToFlowIR } from "./compile.ts";
 import { hashFlowIR } from "./canonical-hash.ts";
 import type { TaskflowIR } from "./meta.ts";
@@ -30,8 +31,11 @@ import type { TaskflowIR } from "./meta.ts";
  *
  * Never throws.
  */
-export async function compileTaskflowToIR(def: Taskflow): Promise<TaskflowIR> {
-	const c = compileTaskflowToFlowIR(def);
+export async function compileTaskflowToIR(
+	def: Taskflow,
+	opts: { resolveFlow?: (name: string) => ComposedEffectFlowLike | undefined } = {},
+): Promise<TaskflowIR> {
+	const c = compileTaskflowToFlowIR(def, opts);
 	let hash: string | undefined;
 	try {
 		if (c.errors.length === 0 && c.canonical.nodes.length > 0) {
@@ -62,7 +66,7 @@ export type {
 } from "./meta.ts";
 
 export { phaseFingerprint } from "./phasefp.ts";
-export { compileTaskflowToFlowIR, type CompileTaskflowToFlowIRResult } from "./compile.ts";
+export { compileTaskflowToFlowIR, type CompileTaskflowToFlowIRResult, type CompileTaskflowToFlowIROptions } from "./compile.ts";
 export { translateTaskflow } from "./translate.ts";
 
 // ---------------------------------------------------------------------------

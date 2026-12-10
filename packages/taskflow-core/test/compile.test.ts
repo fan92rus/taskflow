@@ -420,3 +420,32 @@ test("compile: saved-use flow (no def) does NOT render as a subgraph", () => {
 	assert.doesNotMatch(r.mermaid, /subgraph/, "saved-use flow is a plain node");
 	assert.match(r.mermaid, /my-saved-flow/, "use name appears in the node label");
 });
+
+test("compile: resolveFlow clears the advisory warning for a stored flow{use} child", () => {
+	const tf: Taskflow = {
+		name: "parent",
+		phases: [{ id: "saved", type: "flow", use: "child-fixture", final: true }],
+	};
+	const without = compileTaskflow(tf);
+	assert.ok(
+		without.verification.issues.some((i) => /cannot be resolved statically/.test(i.message)),
+		"without a loader the child stays an unknown boundary",
+	);
+
+	const withChild = compileTaskflow(tf, {
+		resolveFlow: (name) => name === "child-fixture"
+			? { name, phases: [{ id: "work", type: "script", run: "true", final: true }] }
+			: undefined,
+	});
+	assert.equal(
+		withChild.verification.issues.some((i) => /cannot be resolved statically/.test(i.message)),
+		false,
+		"a stored child must be resolved by compile",
+	);
+
+	const missing = compileTaskflow(tf, { resolveFlow: () => undefined });
+	assert.ok(
+		missing.verification.issues.some((i) => /cannot be resolved statically/.test(i.message)),
+		"missing child must stay advisory instead of being silently accepted",
+	);
+});

@@ -29,7 +29,7 @@ function resultText(result: unknown): string {
 	return `${text}\n${String(value.details?.message ?? "")}`;
 }
 
-async function invoke(tool: ToolDefinition, action: "save" | "verify", define: unknown, cwd: string): Promise<unknown> {
+async function invoke(tool: ToolDefinition, action: "save" | "verify" | "compile" | "ir", define: unknown, cwd: string): Promise<unknown> {
 	return tool.execute(`t2-${action}`, { action, define, scope: "project" }, undefined, undefined, {
 		cwd, mode: "rpc", hasUI: false, ui: { notify() {} },
 	} as unknown as ExtensionToolContext);
@@ -65,6 +65,37 @@ test("action=save/verify accept a strict parent whose flow{use} child exists in 
 		const saved = await invoke(tool, "save", parent(child.name), cwd);
 		assert.ok(!(saved as { isError?: boolean }).isError, resultText(saved));
 		assert.equal(existsSync(join(cwd, ".pi", "taskflows", "parent-fixture.json")), true);
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("action=compile/ir accept a strict parent whose flow{use} child exists in the store", async () => {
+	const cwd = mkdtempSync(join(tmpdir(), "tf-02j5-stored-child-"));
+	try {
+		const tool = register();
+		const savedChild = await invoke(tool, "save", child, cwd);
+		assert.ok(!(savedChild as { isError?: boolean }).isError, resultText(savedChild));
+
+		for (const action of ["compile", "ir"] as const) {
+			const result = await invoke(tool, action, parent(child.name), cwd);
+			assert.ok(!(result as { isError?: boolean }).isError, `${action}: ${resultText(result)}`);
+			assert.doesNotMatch(resultText(result), /Strict interpolation|cannot be resolved statically/);
+		}
+	} finally {
+		rmSync(cwd, { recursive: true, force: true });
+	}
+});
+
+test("action=compile/ir still block when the flow{use} child is absent from the store", async () => {
+	const cwd = mkdtempSync(join(tmpdir(), "tf-02j5-missing-child-"));
+	try {
+		const tool = register();
+		for (const action of ["compile", "ir"] as const) {
+			const result = await invoke(tool, action, parent("never-saved-child"), cwd);
+			assert.equal((result as { isError?: boolean }).isError, true, `${action} must fail: ${resultText(result)}`);
+			assert.match(resultText(result), /Strict interpolation|cannot be resolved statically/);
+		}
 	} finally {
 		rmSync(cwd, { recursive: true, force: true });
 	}
@@ -115,7 +146,7 @@ test("resolving a stored child still hard-fails a real confidentiality violation
 				{ id: "child", type: "flow", use: publicChild.name, dependsOn: ["read-secret"], final: true },
 			],
 		};
-		for (const action of ["verify", "save"] as const) {
+		for (const action of ["verify", "save", "compile", "ir"] as const) {
 			const result = await invoke(tool, action, violatingParent, cwd);
 			assert.equal((result as { isError?: boolean }).isError, true, `${action} must fail: ${resultText(result)}`);
 			assert.match(resultText(result), /confidentiality-flow-violation|secret-input/);

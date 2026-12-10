@@ -31,7 +31,7 @@ import type {
 	TaskflowIRMeta,
 } from "./meta.ts";
 import type { EffectDecl } from "../effects/types.ts";
-import { validateComposedEffectFlow, validateEffectIR } from "../effects/validate.ts";
+import { validateComposedEffectFlow, validateEffectIR, type ComposedEffectFlowLike } from "../effects/validate.ts";
 
 // Keep in sync with translate.ts SIDECAR_PHASE_FIELDS (round-trip lossless).
 const SIDECAR_PHASE_FIELDS = [
@@ -134,6 +134,11 @@ function asKind(type: string | undefined): FlowIRNodeKind {
  *
  * Named separately from Mermaid `compileTaskflow` in `../compile.ts` (diagram).
  */
+export interface CompileTaskflowToFlowIROptions {
+	/** Optional saved-flow loader for `flow{use}` effect boundaries. */
+	resolveFlow?: (name: string) => ComposedEffectFlowLike | undefined;
+}
+
 export interface CompileTaskflowToFlowIRResult {
 	/** Canonical FlowIR (superset of the stub projection). */
 	canonical: CanonicalFlowIR;
@@ -158,7 +163,7 @@ export interface CompileTaskflowToFlowIRResult {
  *
  * Never throws.
  */
-export function compileTaskflowToFlowIR(def: Taskflow): CompileTaskflowToFlowIRResult {
+export function compileTaskflowToFlowIR(def: Taskflow, opts: CompileTaskflowToFlowIROptions = {}): CompileTaskflowToFlowIRResult {
 	const warnings: CompileWarning[] = [];
 	const errors: CompileError[] = [];
 	const declaredDeps: Record<string, DeclaredDeps> = {};
@@ -259,6 +264,7 @@ export function compileTaskflowToFlowIR(def: Taskflow): CompileTaskflowToFlowIRR
 		// Static gates have no flow store: an unresolved `flow{use}` child is
 		// advisory (the runtime loader is the authoritative admission gate).
 		downgradeUnresolvedUse: true,
+		resolveFlow: opts.resolveFlow,
 	});
 	for (const issue of effectFlow.issues) {
 		const phaseId = issue.effectId?.includes("/") ? issue.effectId.split("/")[0] : undefined;

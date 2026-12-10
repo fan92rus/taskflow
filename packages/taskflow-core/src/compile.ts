@@ -21,6 +21,7 @@ import {
 	TOURNAMENT_DEFAULT_VARIANTS,
 } from "./schema.ts";
 import { verifyTaskflow, type TaskflowVerifier, type VerificationIssue, type VerificationResult } from "./verify.ts";
+import type { ComposedEffectFlowLike } from "./effects/validate.ts";
 import { scriptLintVerifier } from "./verifiers/script-lint.ts";
 
 // ---------------------------------------------------------------------------
@@ -48,6 +49,9 @@ export interface CompileOptions {
 	 *  to disable (e.g. when the host registers its own verifiers and wants
 	 *  full control). */
 	lint?: boolean;
+	/** Optional saved-flow loader for `flow{use}` effect boundaries. Without it
+	 *  the static report can only warn that a stored child is unknown. */
+	resolveFlow?: (name: string) => ComposedEffectFlowLike | undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -438,7 +442,7 @@ export function compileTaskflow(flow: Taskflow, opts: CompileOptions = {}): Comp
 			budget: flow.budget,
 			concurrency: flow.concurrency,
 		},
-		{ verifiers: verifiers.length ? verifiers : undefined },
+		{ verifiers: verifiers.length ? verifiers : undefined, resolveFlow: opts.resolveFlow },
 	);
 
 	const mermaid = buildMermaid(flow, verification, opts);
