@@ -40,6 +40,22 @@ test("renderProgress: a done agent phase with measured zero cost shows $0.0000",
 	assert.ok(row.includes("$0.0000"), `measured zero cost is visible: ${row}`);
 });
 
+// Direct pins on non-zero cost rendering (taskflow-02j.11 minor 2): the two
+// formatCost branches (2-decimal for >= 0.01, 4-decimal below) were only
+// structurally covered by surrounding render tests before.
+test("renderProgress: non-zero cost renders the 2-decimal branch ($0.38)", () => {
+	const text = renderProgress(agentState({ ...emptyUsage(), cost: 0.38 }), theme);
+	const row = phaseRows(text)[0]!;
+	assert.ok(row.includes("$0.38"), `2-decimal branch: ${row}`);
+	assert.ok(!row.includes("$0.3800"), "no 4-decimal padding for >= 0.01");
+});
+
+test("renderProgress: sub-cent non-zero cost renders the 4-decimal branch ($0.0050)", () => {
+	const text = renderProgress(agentState({ ...emptyUsage(), cost: 0.005 }), theme);
+	const row = phaseRows(text)[0]!;
+	assert.ok(row.includes("$0.0050"), `4-decimal branch: ${row}`);
+});
+
 test("renderProgress: a done agent phase without usage shows no cost", () => {
 	const text = renderProgress(agentState(undefined), theme);
 	const row = phaseRows(text)[0]!;
