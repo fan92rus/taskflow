@@ -14,6 +14,7 @@ import { test } from "node:test";
 import type { AgentConfig } from "../src/agents.ts";
 import type { RunResult } from "../src/runner-core.ts";
 import { executeTaskflow, type RuntimeDeps } from "../src/runtime.ts";
+import { queueSpawn } from "../src/context-store.ts";
 import { MAX_DYNAMIC_MAP_ITEMS, MAX_DYNAMIC_NESTING, MAX_DYNAMIC_PHASES, type Taskflow, validateTaskflow } from "../src/schema.ts";
 import type { RunState } from "../src/store.ts";
 import { emptyUsage } from "../src/usage.ts";
@@ -685,4 +686,73 @@ test("flow{def} inline def: an absent saved child still fails closed (defError d
 	assert.equal(r.state.status, "completed", JSON.stringify(r.state.phases));
 	assert.equal(r.state.phases.run?.status, "done");
 	assert.match(r.state.phases.run?.defError ?? "", /Strict interpolation|cannot be resolved statically/);
+});
+
+// ════════════════════════════════════════════════════════════════════
+// STORED-CHILD RESOLUTION at the remaining 02j.16 family sites
+// (dedicated pins per taskflow-02j.17: ctx_spawn inline subflow and the
+// dynamic nested flow{use} child; the nested-execution site is covered by
+// the strict inline-def test above and its M2 mutation proof).
+// ════════════════════════════════════════════════════════════════════
+
+test("ctx_spawn inline subflow: a spawned inline def resolves a saved flow{use} child from the store loader", async () => {
+	const child: Taskflow = {
+		name: "spawned-child",
+		phases: [{ id: "work", type: "agent", agent: "a", task: "spawned child work", final: true }],
+	};
+	const def: Taskflow = {
+		name: "spawn-parent",
+		phases: [
+			{ id: "root", type: "agent", agent: "a", task: "PARENT spawn a subflow", shareContext: true, final: true },
+		],
+	};
+	const state = mkState(def);
+	const runTask: RuntimeDeps["runTask"] = async (_cwd, _agents, agentName, task, o) => {
+		if (task.includes("PARENT")) {
+			// Queue an INLINE subflow spawn: its strict flow{use} child must
+			// resolve from the store loader, not fail the spawn validation.
+			queueSpawn(o.ctxDir!, o.nodeId!, [{
+				subflow: {
+					name: "spawned-inline",
+					strictInterpolation: true,
+					phases: [{ id: "child", type: "flow", use: "spawned-child" }],
+				},
+			}]);
+			return { agent: agentName, task, exitCode: 0, output: "parent done", stderr: "", usage: { ...emptyUsage(), output: 5 }, stopReason: "end" };
+		}
+		return { agent: agentName, task, exitCode: 0, output: "spawned-child-out", stderr: "", usage: { ...emptyUsage(), output: 5 }, stopReason: "end" };
+	};
+	const res = await executeTaskflow(state, baseDeps(runTask, {
+		loadFlow: (name) => (name === "spawned-child" ? child : undefined),
+	}));
+	assert.equal(res.state.status, "completed", JSON.stringify(res.state.phases));
+	assert.match(res.finalOutput ?? "", /spawned-child-out/, "the spawned inline subflow ran its resolved child");
+});
+
+test("dynamic nested flow{use}: the saved child's own strict flow{use} child resolves via the store loader", async () => {
+	const outer: Taskflow = {
+		name: "outer-child",
+		strictInterpolation: true,
+		phases: [{ id: "mid", type: "flow", use: "inner-saved", final: true }],
+	};
+	const inner: Taskflow = {
+		name: "inner-saved",
+		phases: [{ id: "leaf", type: "agent", agent: "a", task: "inner work", final: true }],
+	};
+	const def: Taskflow = {
+		name: "nested-parent",
+		phases: [{ id: "nested", type: "flow", use: "outer-child", final: true }],
+	};
+	const state = mkState(def);
+	const res = await executeTaskflow(state, baseDeps(mockRunner(() => "inner-work-out"), {
+		_dynamic: true,
+		loadFlow: (name) => {
+			if (name === "outer-child") return outer;
+			if (name === "inner-saved") return inner;
+			return undefined;
+		},
+	}));
+	assert.equal(res.state.status, "completed", JSON.stringify(res.state.phases));
+	assert.equal(res.state.phases.nested?.status, "done", "the dynamic nested child validated and ran");
+	assert.match(res.state.phases.nested?.output ?? "", /inner-work-out/, "the nested chain ran its resolved child");
 });

@@ -967,6 +967,9 @@ async function runInlineSubflow(
 	}
 	const spawnCwd = resolveEffCwd(deps, phase);
 	const dynCwd = spawnCwd;
+	// resolveFlow mirrors the 02j.16 family (inline def, dynamic nested child,
+	// nested execution): a saved flow{use} child inside the spawned inline def
+	// must resolve from the store.
 	const v = validateTaskflow(wrapped, { dynamic: true, cwd: dynCwd, resolveFlow: deps.loadFlow });
 	if (!v.ok) {
 		const error = `spawned subflow failed validation: ${v.errors.join("; ")}`;
@@ -3292,6 +3295,8 @@ async function executePhaseInner(
 		}
 		const subArgs = resolveArgs(subDef, provided);
 		if (deps._dynamic === true) {
+			// resolveFlow mirrors the 02j.16 family: the saved child's own strict
+			// flow{use} children must resolve from the store (taskflow-02j.17).
 			const dynamicChild = validateTaskflow(subDef, {
 				dynamic: true,
 				trustedDynamic: phase.defTrusted === true || deps._trustedDynamic === true,
@@ -4785,6 +4790,8 @@ export async function executeTaskflow(state: RunState, deps: RuntimeDeps): Promi
 		return await failBeforeExecution(`Taskflow '${def.name}' invocation is invalid: ${invocationErrors.join("; ")}`);
 	}
 	if (deps._dynamic === true) {
+		// resolveFlow mirrors the 02j.16 family: the nested execution re-validates
+		// with the store resolver (taskflow-02j.17).
 		const dynamicValidation = validateTaskflow(def, {
 			dynamic: true,
 			trustedDynamic: deps._trustedDynamic === true,
