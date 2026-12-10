@@ -263,6 +263,11 @@ export interface RunState {
 	finalOutput?: string;
 	/** Phase whose output supplied `finalOutput`, when attributable. */
 	outputSourcePhaseId?: string;
+	/** Diagnostic record of the terminal hook dispatch (event + dispatched count
+	 *  + collected errors). Display-only: never changes run status; present only
+	 *  when hooks actually dispatched, so a failed report/cleanup leaves durable
+	 *  evidence instead of being silently dropped. */
+	hookReport?: { event: string; dispatched: number; errors: string[] };
 	/** Content fingerprint of the desugared flow definition (overstory hash
 	 *  algorithm). Folded into every phase's cache key so a structural change
 	 *  to the flow always invalidates cross-run cache hits — and an identical

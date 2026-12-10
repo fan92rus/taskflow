@@ -4763,11 +4763,14 @@ export async function executeTaskflow(state: RunState, deps: RuntimeDeps): Promi
 		throw new Error("Approval continuation requires an exact quiescent checkpoint");
 	}
 	const def: Taskflow = state.def;
-	const failBeforeExecution = (finalOutput: string): RuntimeResult => {
+	const failBeforeExecution = async (finalOutput: string): Promise<RuntimeResult> => {
 		state.status = "failed";
 		state.finalOutput = finalOutput;
 		state.outputSourcePhaseId = undefined;
 		safeEmit(deps, state);
+		// Terminal report/cleanup must run on EVERY terminal path, including
+		// pre-execution failures (incident pi-agile-2nqh: cleanup never ran).
+		await maybeDispatchTerminalHooks(state, deps.cwd, def, deps);
 		return { state, finalOutput, ok: false, totalUsage: emptyUsage() };
 	};
 	// Normalize defaults at the engine boundary too. Adapters already do this,
@@ -4775,7 +4778,7 @@ export async function executeTaskflow(state: RunState, deps: RuntimeDeps): Promi
 	state.args = resolveArgs(def, state.args);
 	const invocationErrors = validateInvocationArgs(def, state.args);
 	if (invocationErrors.length > 0) {
-		return failBeforeExecution(`Taskflow '${def.name}' invocation is invalid: ${invocationErrors.join("; ")}`);
+		return await failBeforeExecution(`Taskflow '${def.name}' invocation is invalid: ${invocationErrors.join("; ")}`);
 	}
 	if (deps._dynamic === true) {
 		const dynamicValidation = validateTaskflow(def, {
@@ -4785,7 +4788,7 @@ export async function executeTaskflow(state: RunState, deps: RuntimeDeps): Promi
 			args: state.args,
 		});
 		if (!dynamicValidation.ok) {
-			return failBeforeExecution(`Dynamic taskflow '${def.name}' is invalid: ${dynamicValidation.errors.join("; ")}`);
+			return await failBeforeExecution(`Dynamic taskflow '${def.name}' is invalid: ${dynamicValidation.errors.join("; ")}`);
 		}
 	}
 	// A cwd bridge carries compatibility read-write authority. Until workspace
@@ -4939,7 +4942,7 @@ export async function executeTaskflow(state: RunState, deps: RuntimeDeps): Promi
 				_dynamic: deps._dynamic,
 				_trustedDynamic: deps._trustedDynamic,
 			});
-			await maybeDispatchTerminalHooks(kernelResult.state, deps.cwd, def);
+			await maybeDispatchTerminalHooks(kernelResult.state, deps.cwd, def, deps);
 			return kernelResult;
 		}
 		return await runTaskflowLayers(state, deps);
@@ -4959,6 +4962,8 @@ export async function executeTaskflow(state: RunState, deps: RuntimeDeps): Promi
 		state.finalOutput = finalOutput;
 		state.outputSourcePhaseId = undefined;
 		safeEmit(deps, state);
+		// Crash paths must also fire terminal report/cleanup hooks.
+		await maybeDispatchTerminalHooks(state, deps.cwd, def, deps);
 		const totalUsage = aggregateUsage(Object.values(state.phases).map((p) => p.usage ?? emptyUsage()));
 		return { state, finalOutput, ok: false, totalUsage };
 	}
@@ -5257,7 +5262,7 @@ async function runTaskflowLayers(state: RunState, deps: RuntimeDeps): Promise<Ru
 	state.updatedAt = Date.now();
 	safeEmit(deps, state);
 
-	await maybeDispatchTerminalHooks(state, deps.cwd, def);
+	await maybeDispatchTerminalHooks(state, deps.cwd, def, deps);
 
 	const totalUsage = aggregateUsage(Object.values(state.phases).map((p) => p.usage ?? emptyUsage()));
 	return {
@@ -5270,17 +5275,29 @@ async function runTaskflowLayers(state: RunState, deps: RuntimeDeps): Promise<Ru
 	};
 }
 
-/** Fire-and-forget terminal hooks; never throws into the runtime outcome. */
+/** Fire-and-forget terminal hooks; never throws into the runtime outcome.
+ *  The dispatch outcome is recorded on the state and handed to the persist
+ *  callback so a failed report/cleanup leaves durable evidence (incident
+ *  pi-agile-2nqh: the hook outcome was collected and then discarded). */
 async function maybeDispatchTerminalHooks(
 	state: RunState,
 	cwd: string,
 	def: Taskflow,
+	deps: RuntimeDeps,
 ): Promise<void> {
 	try {
 		const hooks = (def as { hooks?: import("./hooks.ts").FlowHooks }).hooks;
 		if (!hooks) return;
 		const { dispatchHooks } = await import("./hooks.ts");
-		await dispatchHooks(state, { cwd, hooks });
+		const result = await dispatchHooks(state, { cwd, hooks });
+		state.hookReport = { event: result.event, dispatched: result.dispatched, errors: result.errors };
+		state.updatedAt = Date.now();
+		try {
+			deps.persist?.(state);
+		} catch {
+			/* a throwing persist callback must never replace the runtime outcome */
+		}
+		safeEmit(deps, state);
 	} catch {
 		/* hooks must never replace the runtime outcome */
 	}
