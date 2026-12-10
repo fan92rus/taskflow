@@ -967,7 +967,7 @@ async function runInlineSubflow(
 	}
 	const spawnCwd = resolveEffCwd(deps, phase);
 	const dynCwd = spawnCwd;
-	const v = validateTaskflow(wrapped, { dynamic: true, cwd: dynCwd });
+	const v = validateTaskflow(wrapped, { dynamic: true, cwd: dynCwd, resolveFlow: deps.loadFlow });
 	if (!v.ok) {
 		const error = `spawned subflow failed validation: ${v.errors.join("; ")}`;
 		return { output: `(${error})`, usage: emptyUsage(), failed: true, error };
@@ -3231,11 +3231,14 @@ async function executePhaseInner(
 			}
 			// Validate with dynamic breadth caps. `defTrusted` is an author opt-in
 			// that relaxes capability bans while keeping the caps.
+			// resolveFlow mirrors every other validation site: a saved flow{use}
+			// child inside the inline def must resolve from the store (02j.16).
 			const dynCwd = effCwd;
 			const v = validateTaskflow(wrapped, {
 				dynamic: true,
 				trustedDynamic: phase.defTrusted === true,
 				cwd: dynCwd,
+				resolveFlow: deps.loadFlow,
 			});
 			if (!v.ok) {
 				return defFailOpen(`inline def failed validation: ${v.errors.join("; ")}`);
@@ -3294,6 +3297,7 @@ async function executePhaseInner(
 				trustedDynamic: phase.defTrusted === true || deps._trustedDynamic === true,
 				cwd: effCwd,
 				args: subArgs,
+				resolveFlow: deps.loadFlow,
 			});
 			if (!dynamicChild.ok) {
 				return failPhase(phase.id, `dynamic nested flow '${subDef.name}' is invalid: ${dynamicChild.errors.join("; ")}`);
@@ -4786,6 +4790,7 @@ export async function executeTaskflow(state: RunState, deps: RuntimeDeps): Promi
 			trustedDynamic: deps._trustedDynamic === true,
 			cwd: deps.cwd,
 			args: state.args,
+			resolveFlow: deps.loadFlow,
 		});
 		if (!dynamicValidation.ok) {
 			return await failBeforeExecution(`Dynamic taskflow '${def.name}' is invalid: ${dynamicValidation.errors.join("; ")}`);

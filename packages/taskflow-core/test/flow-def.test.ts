@@ -634,3 +634,55 @@ test("flow{def} security: dynamic map fan-out is truncated but the run is NOT ma
 	assert.equal(res.state.status, "completed");
 	assert.notEqual(res.state.status, "blocked");
 });
+
+// ════════════════════════════════════════════════════════════════════
+// STORED-CHILD RESOLUTION: flow{use} inside an inline def (02j.16)
+// ════════════════════════════════════════════════════════════════════
+
+test("flow{def} inline def: a strict inline def resolves a saved flow{use} child from the store loader", async () => {
+	const child: Taskflow = {
+		name: "saved-child",
+		phases: [{ id: "work", type: "agent", agent: "a", task: "child work", final: true }],
+	};
+	const def: Taskflow = {
+		name: "inline-with-saved-child",
+		phases: [
+			{
+				id: "run", type: "flow", final: true,
+				def: {
+					name: "inner", strictInterpolation: true,
+					phases: [{ id: "child", type: "flow", use: "saved-child" }],
+				},
+			},
+		],
+	};
+	const state = mkState(def);
+	const r = await executeTaskflow(state, baseDeps(mockRunner(() => "child-out"), {
+		loadFlow: (name) => (name === "saved-child" ? child : undefined),
+	}));
+	assert.equal(r.state.status, "completed", JSON.stringify(r.state.phases));
+	assert.equal(r.state.phases.run?.status, "done");
+	assert.equal(r.state.phases.run?.defError, undefined, "a present stored child must not fail-open");
+	assert.match(r.state.phases.run?.output ?? "", /child-out/);
+});
+
+test("flow{def} inline def: an absent saved child still fails closed (defError diagnostic, run not aborted)", async () => {
+	const def: Taskflow = {
+		name: "inline-with-missing-child",
+		phases: [
+			{
+				id: "run", type: "flow", final: true,
+				def: {
+					name: "inner", strictInterpolation: true,
+					phases: [{ id: "child", type: "flow", use: "never-saved-child" }],
+				},
+			},
+		],
+	};
+	const state = mkState(def);
+	const r = await executeTaskflow(state, baseDeps(mockRunner(() => "unused"), { loadFlow: () => undefined }));
+	// Fail-open contract preserved: the run completes, the phase carries defError.
+	assert.equal(r.state.status, "completed", JSON.stringify(r.state.phases));
+	assert.equal(r.state.phases.run?.status, "done");
+	assert.match(r.state.phases.run?.defError ?? "", /Strict interpolation|cannot be resolved statically/);
+});
