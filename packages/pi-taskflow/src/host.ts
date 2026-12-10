@@ -124,8 +124,16 @@ export function resolveTaskflowDefinition(
 }
 
 /** Check static inline sub-flows before handing the run to detached execution.
- * Interpolated string defs still resolve and validate in the runtime. */
-function validateInlineSubflows(def: Taskflow, parents: string[] = []): void {
+ * Interpolated string defs still resolve and validate in the runtime.
+ * resolveFlow/cwd mirror the top-level stored-child policy (02j.6): a present
+ * flow{use} child inside an inline sub-flow must resolve from the store; absent
+ * children still fail closed. */
+function validateInlineSubflows(
+	def: Taskflow,
+	parents: string[] = [],
+	resolveFlow?: (name: string) => Taskflow | undefined,
+	cwd?: string,
+): void {
 	if (parents.length >= MAX_DYNAMIC_NESTING) return; // Runtime does not execute deeper inline defs.
 	for (const phase of def.phases) {
 		const raw = phase.def;
@@ -142,11 +150,11 @@ function validateInlineSubflows(def: Taskflow, parents: string[] = []): void {
 			name: typeof child.name === "string" && child.name ? child.name : `${phase.id}-inline`,
 			phases: child.phases,
 		};
-		const validation = validateTaskflow(wrapped, { dynamic: true, trustedDynamic: phase.defTrusted === true });
+		const validation = validateTaskflow(wrapped, { dynamic: true, trustedDynamic: phase.defTrusted === true, resolveFlow, cwd });
 		if (!validation.ok) {
 			throw new Error(`Invalid taskflow:\n- ${label}: ${validation.errors.join("; ")}`);
 		}
-		validateInlineSubflows(wrapped, path);
+		validateInlineSubflows(wrapped, path, resolveFlow, cwd);
 	}
 }
 
@@ -285,7 +293,7 @@ export function createTaskflowHost(pi: ExtensionAPI, opts: TaskflowHostOptions =
 				? provided as Record<string, unknown> : undefined);
 			const validation = validateTaskflow(def, { args, cwd, resolveFlow });
 			if (!validation.ok) throw new Error(`Invalid taskflow:\n- ${validation.errors.join("\n- ")}`);
-			if (request.define != null) validateInlineSubflows(def);
+			if (request.define != null) validateInlineSubflows(def, [], resolveFlow, cwd);
 			for (const warning of validation.warnings) console.warn(`[taskflow:${def.name}] ${warning}`);
 
 			const state = makeRunState(def, args, cwd, filePath, sourceDirIdentity);

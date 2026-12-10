@@ -201,3 +201,45 @@ test("host launch: records an early runner exit as a durable failure", async (t)
 	assert.equal(result.status, "failed");
 	assert.match(result.phases.__detach__?.error ?? "", /exited with code 7 before completing/);
 });
+
+function inlineSubflowUseParent(use: string): Taskflow {
+	return {
+		name: `host-launch-inline-subflow-parent-${use}`,
+		strictInterpolation: true,
+		phases: [
+			{
+				id: "inner", type: "flow",
+				def: {
+					name: "inner-inline",
+					strictInterpolation: true,
+					phases: [{ id: "child", type: "flow", use }],
+				},
+				final: true,
+			},
+		],
+	};
+}
+
+test("host launch: an inline sub-flow resolves a stored flow{use} child from the store", async (t) => {
+	const { cwd, host } = fixture(t);
+	saveFlow(cwd, {
+		name: "host-launch-inline-child",
+		phases: [{ id: "work", type: "script", run: "true", final: true }],
+	});
+	const child = harmlessChild();
+	host.start = () => child;
+	try {
+		const { runId, state } = await host.launch({ define: inlineSubflowUseParent("host-launch-inline-child") });
+		assert.ok(runId);
+		assert.equal(state.flowName, "host-launch-inline-subflow-parent-host-launch-inline-child");
+	} finally {
+		child.kill();
+	}
+});
+
+test("host launch: an inline sub-flow still fails closed when its flow{use} child is absent", async (t) => {
+	const { host } = fixture(t);
+	host.start = () => assert.fail("invalid requests must not spawn");
+	await assert.rejects(host.launch({ define: inlineSubflowUseParent("host-launch-inline-never-saved") }),
+		/Strict interpolation|cannot be resolved statically|Invalid taskflow/);
+});
