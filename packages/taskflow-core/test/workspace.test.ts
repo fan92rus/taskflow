@@ -123,6 +123,38 @@ test("gitFailureDiagnostic: distinguishes empty stderr from a real error message
 	}
 });
 
+// Pin tests for the two 02j.8 review minors (taskflow-02j.12): the 200-char
+// stderr cap and the gitdir-pointer contract for linked worktrees.
+test("gitFailureDiagnostic: caps carried stderr at 200 characters", () => {
+	const repo = mkTmp("tf-ws-trunc-");
+	try {
+		fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+		const long = "x".repeat(250);
+		const note = gitFailureDiagnostic("git stash push", { status: 1, stderr: long }, repo);
+		assert.ok(note.includes("x".repeat(200)), `first 200 chars are carried: ${note}`);
+		assert.ok(!note.includes("x".repeat(201)), `the 201st char is dropped: ${note}`);
+	} finally {
+		fs.rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("gitFailureDiagnostic: follows the gitdir pointer for a linked worktree", () => {
+	const repo = mkTmp("tf-ws-gitdir-");
+	const realGitdir = mkTmp("tf-ws-gitdir-real-");
+	try {
+		// `.git` is a file (linked worktree): `gitdir: <path>` points at the real gitdir.
+		fs.writeFileSync(path.join(repo, ".git"), `gitdir: ${realGitdir}\n`);
+		const lock = path.join(realGitdir, "index.lock");
+		fs.writeFileSync(lock, "");
+		const note = gitFailureDiagnostic("git worktree add", { status: 1, stderr: "" }, repo);
+		assert.match(note, /index\.lock present/, `lock is identified via the pointer: ${note}`);
+		assert.ok(note.includes(lock), `the pointed-at lock path is named: ${note}`);
+	} finally {
+		fs.rmSync(repo, { recursive: true, force: true });
+		fs.rmSync(realGitdir, { recursive: true, force: true });
+	}
+});
+
 test("worktree: a failing git worktree add fails open with an exit-code diagnostic", { skip: !hasGit }, () => {
 	const repo = mkTmp("tf-ws-fail-");
 	const runsRoot = mkTmp("tf-ws-runs-");

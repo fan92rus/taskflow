@@ -114,7 +114,13 @@ function gitToplevel(dir: string): string | undefined {
 }
 
 /** Locate `<gitdir>/index.lock` for `repoDir`, following the `gitdir:` pointer
- *  when `.git` is a file (linked worktree). Returns the lock path or undefined. */
+ *  when `.git` is a file (linked worktree). Returns the lock path or undefined.
+ *
+ *  Contract (pinned by taskflow-02j.12 tests): the pointer form is the one-line
+ *  `gitdir: <path>` written by `git worktree add`; a relative path resolves
+ *  against `repoDir`. Any other shape (missing/malformed pointer, unreadable
+ *  `.git`, plain directory `.git` without a lock) yields undefined, and the
+ *  diagnostic falls back to empty-stderr or carried-stderr reporting. */
 function findIndexLock(repoDir: string): string | undefined {
 	const dotGit = path.join(repoDir, ".git");
 	let gitDir = dotGit;
