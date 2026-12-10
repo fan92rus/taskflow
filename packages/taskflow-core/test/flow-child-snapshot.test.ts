@@ -5,6 +5,7 @@ import { test } from "node:test";
 import type { AgentConfig } from "../src/agents.ts";
 import type { RunResult } from "../src/runner-core.ts";
 import { executeTaskflow, type RuntimeDeps } from "../src/runtime.ts";
+import { buildFlowChildSnapshot } from "../src/runtime/phases/flow-snapshot.ts";
 import type { Taskflow } from "../src/schema.ts";
 import type { FlowChildSnapshot, RunState } from "../src/store.ts";
 import { emptyUsage } from "../src/usage.ts";
@@ -115,6 +116,29 @@ test("flow child snapshot: progress path exposes def-ordered children without ou
 		if (!child.usage) continue;
 		assert.deepEqual(Object.keys(child.usage).sort(), ["cacheRead", "cacheWrite", "cost", "input", "output"]);
 	}
+});
+
+test("flow child snapshot: a failed child exposes a capped flat error, never output", () => {
+	const longError = `boom:\n${'x'.repeat(200)}`;
+	const rows = buildFlowChildSnapshot(
+		{ phases: [{ id: 'bad', type: 'agent', task: 'x' }] as unknown as Taskflow['phases'] },
+		{
+			bad: {
+				id: 'bad',
+				status: 'failed',
+				error: longError,
+				output: 'SECRET_OUTPUT_SHOULD_NOT_BE_IN_SNAPSHOT',
+				json: { secret: true },
+			},
+		},
+	);
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0]!.error, `boom: ${'x'.repeat(113)}…`);
+	assert.ok(rows[0]!.error!.length <= 120, 'child error tail is display-capped');
+	assert.ok(!rows[0]!.error!.includes('\n'), 'child error tail is a single line');
+	assert.ok(!JSON.stringify(rows).includes('SECRET_OUTPUT'), 'no output in the snapshot');
+	assert.ok(!JSON.stringify(rows).includes('secret'), 'no json payload in the snapshot');
+	assert.ok(!('output' in rows[0]!) && !('json' in rows[0]!), 'snapshot has no output/json fields');
 });
 
 test("flow child snapshot: existing phase states without the field are unaffected", async () => {

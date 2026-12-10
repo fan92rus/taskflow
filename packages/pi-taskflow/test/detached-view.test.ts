@@ -238,6 +238,43 @@ test("detached view: throwing isIdle/getSessionId degrades to append-only and st
 	assert.equal(widgets.at(-1)!.content, undefined, "cleanup still runs");
 });
 
+test("detached view: compact footer shows the nested child only while the flow runs", () => {
+	const flowDef: Taskflow = { name: "footer-flow", phases: [{ id: "flow", type: "flow", use: "nested", final: true }] };
+	function flowState(runStatus: RunState["status"], flowStatus: string, childStatus: FlowChildSnapshot["status"]): RunState {
+		return {
+			runId: "view-run",
+			flowName: flowDef.name,
+			def: flowDef,
+			args: {},
+			status: runStatus,
+			createdAt: 1,
+			updatedAt: 2,
+			cwd: ".",
+			phases: {
+				flow: {
+					id: "flow",
+					status: flowStatus as any,
+					usage: emptyUsage(),
+					startedAt: 1,
+					...(flowStatus === "running" ? {} : { endedAt: 2 }),
+					subProgress: { done: flowStatus === "running" ? 0 : 1, total: 1, running: flowStatus === "running" ? 1 : 0, failed: 0 },
+					childSnapshot: [{ id: "work", status: childStatus }],
+				},
+			},
+		} as RunState;
+	}
+	const running = flowState("running", "running", "running");
+	const flowDone = flowState("running", "done", "done");
+	const completed = flowState("completed", "done", "done");
+	const h = harness(running, [running, flowDone, completed]);
+	h.view.poll();
+	assert.match(h.statuses.at(-1)!.text ?? "", /flow › work/, "running footer names the active child");
+	h.view.poll();
+	assert.ok(!(h.statuses.at(-1)!.text ?? "").includes("work"), "a finished flow drops the child from the footer");
+	h.view.poll();
+	assert.equal(h.statuses.at(-1)!.text, undefined, "terminal view clears the footer");
+});
+
 test("detached view: secondary watcher posts neither result nor agent wakeup", () => {
 	const messages: any[] = [];
 	const userMessages: any[] = [];

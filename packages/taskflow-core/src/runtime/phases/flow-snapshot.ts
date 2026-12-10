@@ -9,13 +9,18 @@ import type { Phase } from "../../schema.ts";
 import type { FlowChildSnapshot, PhaseState } from "../../store.ts";
 
 const MAX_LIVE_TEXT_CHARS = 80;
+const MAX_ERROR_CHARS = 120;
 
-function shortLiveText(text: string | undefined): string | undefined {
+function shortText(text: string | undefined, max: number): string | undefined {
 	if (!text) return undefined;
 	const flat = text.replace(/\s+/g, " ").trim();
 	if (!flat) return undefined;
-	if (flat.length <= MAX_LIVE_TEXT_CHARS) return flat;
-	return `${flat.slice(0, MAX_LIVE_TEXT_CHARS - 1)}…`;
+	if (flat.length <= max) return flat;
+	return `${flat.slice(0, max - 1)}…`;
+}
+
+function shortLiveText(text: string | undefined): string | undefined {
+	return shortText(text, MAX_LIVE_TEXT_CHARS);
 }
 
 /**
@@ -31,6 +36,7 @@ export function buildFlowChildSnapshot(
 	for (const phase of def.phases) {
 		const ps = states[phase.id];
 		const liveText = shortLiveText(ps?.liveText);
+		const error = ps?.status === "failed" ? shortText(ps.error, MAX_ERROR_CHARS) : undefined;
 		rows.push({
 			id: phase.id,
 			status: ps?.status ?? "pending",
@@ -38,6 +44,7 @@ export function buildFlowChildSnapshot(
 			...(ps?.endedAt !== undefined ? { endedAt: ps.endedAt } : {}),
 			...(ps?.attempts !== undefined ? { attempts: ps.attempts } : {}),
 			...(liveText !== undefined ? { liveText } : {}),
+			...(error !== undefined ? { error } : {}),
 			...(ps?.model !== undefined ? { model: ps.model } : {}),
 			...(ps?.usage !== undefined
 				? {

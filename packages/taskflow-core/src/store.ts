@@ -111,6 +111,8 @@ export interface FlowChildSnapshot {
 	model?: string;
 	/** Accumulated usage for this child, display-only. */
 	usage?: FlowChildUsage;
+	/** Flattened, <=120-char error tail of a failed child, display-only. */
+	error?: string;
 }
 
 export interface PhaseState {

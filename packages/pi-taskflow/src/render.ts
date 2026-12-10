@@ -7,7 +7,7 @@
 
 import { getMarkdownTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
-import { type UsageStats } from "taskflow-core";
+import { formatTokens, type UsageStats } from "taskflow-core";
 import type { FlowChildSnapshot, PhaseState, PhaseStateWithIteration, RunState } from "taskflow-core";
 import { dependenciesOf, LOOP_DEFAULT_MAX_ITERATIONS, LOOP_HARD_MAX_ITERATIONS, type Phase, topoLayers } from "taskflow-core";
 
@@ -90,6 +90,37 @@ export function flowChildMeta(child: Pick<FlowChildSnapshot, "model" | "usage">)
 	if (model) parts.push(model);
 	if (child.usage) parts.push(formatCost(child.usage.cost));
 	return parts.join(" · ");
+}
+
+function flatTail(text: string, max = 120): string {
+	const flat = text.replace(/\s+/g, " ").trim();
+	return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+/** One-line summary for a terminal `flow` phase. All numbers come from the
+ *  parent state; child usage is never summed here (that would double count). */
+function flowSummaryDetail(state: RunState, ps: PhaseState): string {
+	const snapshot = ps.childSnapshot ?? [];
+	const done = ps.subProgress?.done ?? snapshot.filter((c) => c.status === "done").length;
+	const total = ps.subProgress?.total ?? snapshot.length;
+	const time = ps.startedAt ? elapsed(phaseElapsed(ps)) : "—";
+	const model = shortModel(snapshot.find((c) => c.model)?.model) || "—";
+	const usage = ps.usage;
+	const cost = usage ? (usage.cost === 0 ? "$0.00" : formatCost(usage.cost)) : "—";
+	const tokens = usage
+		? `${formatTokens(usage.input + usage.output + usage.cacheRead + usage.cacheWrite)} tok`
+		: "—";
+	return `✓ ${done}/${total} · ${time} · ${model} · ${cost} · ${tokens} · ${state.runId || "—"}`;
+}
+
+/** Tail for a failed/blocked flow: parent error, then the first failed child's
+ *  display-capped error, then the `blocked` marker. Full errors stay in state. */
+function flowErrorTail(state: RunState, ps: PhaseState): string {
+	if (ps.status !== "failed") return "";
+	if (ps.error) return flatTail(ps.error);
+	const failedChild = ps.childSnapshot?.find((c) => c.status === "failed" && c.error);
+	if (failedChild?.error) return flatTail(failedChild.error);
+	return state.status === "blocked" ? "blocked" : "";
 }
 
 function aggregateCost(state: RunState): number {
@@ -409,8 +440,9 @@ function flowChildLines(snapshot: FlowChildSnapshot[], theme: Theme): string[] {
 	return lines;
 }
 
-/** The full dense progress block (header + DAG-ordered phase rows). */
-export function renderProgress(state: RunState, theme: Theme): string {
+/** Progress block. `dense:true` is reserved for the manually expanded result;
+ *  the default collapses terminal `flow` phases to one summary row. */
+export function renderProgress(state: RunState, theme: Theme, dense = false): string {
 	const phases = state.def.phases;
 	const idW = Math.max(...phases.map((p) => p.id.length), 2);
 	const typeW = Math.max(...phases.map((p) => (p.type ?? "agent").length), 4);
@@ -435,7 +467,9 @@ export function renderProgress(state: RunState, theme: Theme): string {
 		const status = ps?.status ?? "pending";
 		const id = phase.id.padEnd(idW);
 		const type = (phase.type ?? "agent").padEnd(typeW);
-		const detail = phaseDetail(phase, ps, theme);
+		const flowTerminal = ps?.status === "done" || ps?.status === "failed";
+		const collapsedFlow = !dense && phase.type === "flow" && !!ps?.childSnapshot && flowTerminal;
+		const detail = collapsedFlow && ps ? flowSummaryDetail(state, ps) : phaseDetail(phase, ps, theme);
 
 		// Annotate only "long" edges — dependencies that skip past the adjacent
 		// layer. Edges into the immediately-preceding layer are implied by position
@@ -455,6 +489,12 @@ export function renderProgress(state: RunState, theme: Theme): string {
 			detail +
 			dep;
 
+		if (collapsedFlow && ps) {
+			const tail = flowErrorTail(state, ps);
+			if (tail) text += `\n        ${theme.fg("error", tail)}`;
+			rendered.add(phase.id);
+			return;
+		}
 		// Live activity sub-line (only while running, only if we have a message).
 		// A flow phase already shows its children's live text in the nested rows;
 		// repeating it on the parent wastes a line in the detached widget.
@@ -501,7 +541,7 @@ export function renderRunResult(
 
 	const mdTheme = getMarkdownTheme();
 	const container = new Container();
-	container.addChild(new Text(renderProgress(state, theme), 0, 0));
+	container.addChild(new Text(renderProgress(state, theme, true), 0, 0));
 	container.addChild(new Spacer(1));
 	container.addChild(new Text(theme.fg("muted", "─── Result ───"), 0, 0));
 	if (finalOutput.trim()) {
