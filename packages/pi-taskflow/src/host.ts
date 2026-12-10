@@ -275,11 +275,15 @@ export function createTaskflowHost(pi: ExtensionAPI, opts: TaskflowHostOptions =
 		/** Return after spawn and run-state handoff, not after flow completion.
 		 * Later runner crashes are exposed as a failed run with a __detach__ error. */
 		async launch(request: TaskflowLaunchRequest): Promise<{ runId: string; state: RunState; child: ChildProcess }> {
-			const { def, filePath, sourceDirIdentity } = resolveTaskflowDefinition(cwd, request);
+			// Detached inline launches use the same stored-child policy as save/verify/compile:
+			// the runtime loader is authoritative, so a present flow{use} child must resolve.
+			// Missing children and real effect violations still fail closed below.
+			const resolveFlow = (name: string) => getFlow(cwd, name)?.def;
+			const { def, filePath, sourceDirIdentity } = resolveTaskflowDefinition(cwd, request, { resolveFlow });
 			const provided = typeof request.args === "string" ? safeParse(request.args) : request.args;
 			const args = resolveArgs(def, provided && typeof provided === "object" && !Array.isArray(provided)
 				? provided as Record<string, unknown> : undefined);
-			const validation = validateTaskflow(def, { args, cwd, resolveFlow: (name) => getFlow(cwd, name)?.def });
+			const validation = validateTaskflow(def, { args, cwd, resolveFlow });
 			if (!validation.ok) throw new Error(`Invalid taskflow:\n- ${validation.errors.join("\n- ")}`);
 			if (request.define != null) validateInlineSubflows(def);
 			for (const warning of validation.warnings) console.warn(`[taskflow:${def.name}] ${warning}`);

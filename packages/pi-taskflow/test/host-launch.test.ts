@@ -108,6 +108,72 @@ test("host launch: rejects an inline sub-flow with a script unless explicitly tr
 	assert.deepEqual(host.list(), []);
 });
 
+function strictFlowUseParent(use: string): Taskflow {
+	return {
+		name: `host-launch-flow-use-parent-${use}`,
+		strictInterpolation: true,
+		phases: [
+			{ id: "child", type: "flow", use },
+			{ id: "final", type: "script", run: "true", final: true, dependsOn: ["child"] },
+		],
+	};
+}
+
+function harmlessChild(): ReturnType<typeof spawn> {
+	return spawn(process.execPath, ["-e", ""], { stdio: "ignore", windowsHide: true });
+}
+
+test("host launch: accepts a strict inline parent whose saved flow{use} child exists", async (t) => {
+	const { cwd, host } = fixture(t);
+	saveFlow(cwd, {
+		name: "host-launch-flow-use-child",
+		phases: [{ id: "work", type: "script", run: "true", final: true }],
+	});
+	const child = harmlessChild();
+	host.start = () => child;
+	try {
+		const { runId, state } = await host.launch({ define: strictFlowUseParent("host-launch-flow-use-child") });
+		assert.ok(runId);
+		assert.equal(state.flowName, "host-launch-flow-use-parent-host-launch-flow-use-child");
+	} finally {
+		child.kill();
+	}
+});
+
+test("host launch: still rejects a strict inline parent whose flow{use} child is absent", async (t) => {
+	const { host } = fixture(t);
+	host.start = () => assert.fail("invalid requests must not spawn");
+	await assert.rejects(host.launch({ define: strictFlowUseParent("host-launch-never-saved-child") }),
+		/Strict interpolation|cannot be resolved statically/);
+});
+
+test("host launch: resolving a stored child still hard-fails a real confidentiality violation", async (t) => {
+	const { cwd, host } = fixture(t);
+	saveFlow(cwd, {
+		name: "host-launch-public-child",
+		phases: [{
+			id: "publish", type: "agent", agent: "executor", task: "publish", final: true,
+			effects: [{
+				id: "report", kind: "fs.write",
+				target: { kind: "path", path: { workspace: "project", subpath: { literalPath: "leak.txt" }, intent: "create-file" } },
+				confidentiality: "public", integrity: "project",
+			}],
+		}],
+	});
+	host.start = () => assert.fail("invalid requests must not spawn");
+	await assert.rejects(host.launch({ define: {
+		name: "host-launch-label-parent",
+		strictInterpolation: true,
+		phases: [
+			{
+				id: "read-secret", type: "agent", agent: "executor", task: "read",
+				effects: [{ id: "secret-input", kind: "secret.read", target: { kind: "secret", secret: { secretId: "api-key" } } }],
+			},
+			{ id: "child", type: "flow", use: "host-launch-public-child", dependsOn: ["read-secret"], final: true },
+		],
+	} }), /confidentiality-flow-violation|secret-input/);
+});
+
 test("host launch: rejects unknown flows, invalid definitions and invalid arguments before spawning", async (t) => {
 	const { host } = fixture(t);
 	host.start = () => assert.fail("invalid requests must not spawn");
