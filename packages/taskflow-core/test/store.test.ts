@@ -410,6 +410,33 @@ test("listFlows: ignores *.bak* / *.tmp* siblings next to real definitions", () 
 	}
 });
 
+// taskflow-m54.1: pin the reserved-suffix discovery contract at both levels.
+test("listFlows: reserved artifact suffixes are excluded at both levels", () => {
+	const cwd = makeTmpCwd();
+	try {
+		const root = path.join(cwd, ".pi", "taskflows");
+		fs.mkdirSync(root, { recursive: true });
+		fs.writeFileSync(path.join(root, "real-flow.json"), JSON.stringify(minimalFlow("real-flow")), "utf8");
+		// Reserved-suffix contract: a real flow whose NAME contains .tmp/.bak is
+		// indistinguishable from an atomic-write artifact and stays excluded.
+		fs.writeFileSync(path.join(root, "draft.tmp.json"), JSON.stringify(minimalFlow("draft.tmp")), "utf8");
+		fs.writeFileSync(path.join(root, "notes.bak.json"), JSON.stringify(minimalFlow("notes.bak")), "utf8");
+		const nestedDir = path.join(root, "flows", "sub");
+		fs.mkdirSync(nestedDir, { recursive: true });
+		fs.writeFileSync(path.join(nestedDir, "nested-real.json"), JSON.stringify(minimalFlow("nested-real")), "utf8");
+		// Nested backup siblings are covered by the same filter (m54.1 minor 3).
+		fs.writeFileSync(path.join(nestedDir, "name.bak-inner.json"), JSON.stringify(minimalFlow("name.bak-inner")), "utf8");
+		// The nested convention reserves the .flowir.json suffix for generated
+		// FlowIR artifacts (top-level legacy discovery keeps them discoverable).
+		fs.writeFileSync(path.join(nestedDir, "release.flowir.json"), JSON.stringify(minimalFlow("release.flowir")), "utf8");
+
+		const projectNames = listFlows(cwd).filter((f) => f.scope === "project").map((f) => f.name);
+		assert.deepEqual(projectNames.sort(), ["nested-real", "real-flow"]);
+	} finally {
+		cleanup(cwd);
+	}
+});
+
 test("listFlows: validates definition structure and tolerates legacy flows without version", () => {
 	const cwd = makeTmpCwd();
 	try {

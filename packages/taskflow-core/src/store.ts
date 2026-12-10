@@ -1402,7 +1402,14 @@ function codePointCompare(a: string, b: string): number {
 
 /** Backup/temp siblings produced by atomic writes are not flow definitions.
  *  Match the `.bak*` / `.tmp*` suffixes anywhere in the basename: the
- *  pi-agile incident used `<flow>.bak-<run>.json` next to real definitions. */
+ *  pi-agile incident used `<flow>.bak-<run>.json` next to real definitions.
+ *
+ *  Reserved-suffix contract (pinned per taskflow-m54.1): a real flow whose
+ *  name contains `.bak`/`.tmp` is indistinguishable from an atomic-write
+ *  artifact and is conservatively excluded at BOTH discovery levels; the
+ *  nested convention additionally reserves the `.flowir.json` suffix for
+ *  generated FlowIR artifacts (top-level legacy discovery keeps those
+ *  discoverable). Pinned by "reserved artifact suffixes" in store.test.ts. */
 function isBackupOrTempArtifact(name: string): boolean {
 	const lower = name.toLowerCase();
 	return lower.includes(".bak") || lower.includes(".tmp");
