@@ -1046,7 +1046,9 @@ export default function (pi: ExtensionAPI) {
 				if (!vr.ok) {
 					return errorResult(action, `Schema validation failed:\n${vr.errors.join("\n")}`);
 				}
-				const ir = await compileTaskflowToIR(def, { resolveFlow: resolveSavedFlow(ctx.cwd) }) as TaskflowIR;
+				// Admission policy is a named core policy (taskflow-02j.10): the
+				// IR compile path fails closed on an unresolved saved child.
+				const ir = await compileTaskflowToIR(def, { resolveFlow: resolveSavedFlow(ctx.cwd), unresolvedUse: "error" }) as TaskflowIR;
 				return {
 					content: [{ type: "text", text: formatFlowIR(ir) }],
 					details: { action } satisfies TaskflowDetails,

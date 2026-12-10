@@ -17,8 +17,7 @@
  */
 
 import type { Taskflow } from "../schema.ts";
-import type { ComposedEffectFlowLike } from "../effects/validate.ts";
-import { compileTaskflowToFlowIR } from "./compile.ts";
+import { compileTaskflowToFlowIR, type CompileTaskflowToFlowIROptions } from "./compile.ts";
 import { hashFlowIR } from "./canonical-hash.ts";
 import type { TaskflowIR } from "./meta.ts";
 
@@ -33,7 +32,7 @@ import type { TaskflowIR } from "./meta.ts";
  */
 export async function compileTaskflowToIR(
 	def: Taskflow,
-	opts: { resolveFlow?: (name: string) => ComposedEffectFlowLike | undefined } = {},
+	opts: CompileTaskflowToFlowIROptions = {},
 ): Promise<TaskflowIR> {
 	const c = compileTaskflowToFlowIR(def, opts);
 	let hash: string | undefined;

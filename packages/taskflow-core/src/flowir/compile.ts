@@ -137,6 +137,12 @@ function asKind(type: string | undefined): FlowIRNodeKind {
 export interface CompileTaskflowToFlowIROptions {
 	/** Optional saved-flow loader for `flow{use}` effect boundaries. */
 	resolveFlow?: (name: string) => ComposedEffectFlowLike | undefined;
+	/** Compile-time admission policy for an unresolved saved `flow{use}` child
+	 *  (taskflow-02j.10). "advisory" (default) downgrades it to a warning — the
+	 *  runtime loader stays the authoritative admission gate. "error" fails
+	 *  closed so compile/IR consumers own the decision in core instead of the
+	 *  host adapter. */
+	unresolvedUse?: "advisory" | "error";
 }
 
 export interface CompileTaskflowToFlowIRResult {
@@ -261,9 +267,11 @@ export function compileTaskflowToFlowIR(def: Taskflow, opts: CompileTaskflowToFl
 	}
 
 	const effectFlow = validateComposedEffectFlow({ name: def.name, phases: def.phases ?? [] }, {
-		// Static gates have no flow store: an unresolved `flow{use}` child is
-		// advisory (the runtime loader is the authoritative admission gate).
-		downgradeUnresolvedUse: true,
+		// The admission decision is a named core policy (taskflow-02j.10):
+		// "advisory" downgrades unresolved uses (the runtime loader is the
+		// authoritative gate); "error" fails closed for consumers that own
+		// compile-time admission.
+		downgradeUnresolvedUse: opts.unresolvedUse !== "error",
 		resolveFlow: opts.resolveFlow,
 	});
 	for (const issue of effectFlow.issues) {
