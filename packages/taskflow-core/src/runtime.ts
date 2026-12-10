@@ -5284,6 +5284,15 @@ async function runTaskflowLayers(state: RunState, deps: RuntimeDeps): Promise<Ru
  *  The dispatch outcome is recorded on the state and handed to the persist
  *  callback so a failed report/cleanup leaves durable evidence (incident
  *  pi-agile-2nqh: the hook outcome was collected and then discarded). */
+/**
+ * Dispatch terminal hooks (onComplete/onFail/onBlocked) and make the outcome
+ * durable. The persist + safeEmit side effects below are INTENTIONAL (02j.9
+ * contract, documented per taskflow-02j.13): a hooked flow must leave a durable
+ * terminal record (hookReport) even on early-validation and crash paths, so the
+ * report is persisted via deps.persist and emitted via safeEmit. Neither the
+ * dispatch nor the persist/emit may throw into the runtime outcome — the whole
+ * body is fail-open.
+ */
 async function maybeDispatchTerminalHooks(
 	state: RunState,
 	cwd: string,
