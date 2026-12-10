@@ -1,0 +1,12 @@
+workflow:
+  strict: true
+  statuses: [open, in_progress, closed]
+  gates:
+    "in_progress -> closed":
+      require_all:
+        - fork_targeted
+        - fork_typecheck
+        - fork_ab_delta
+        - fork_mutation
+        - fork_review
+        - fork_bookkeeping
