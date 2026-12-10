@@ -113,6 +113,40 @@ function gitToplevel(dir: string): string | undefined {
 	return undefined;
 }
 
+/** Locate `<gitdir>/index.lock` for `repoDir`, following the `gitdir:` pointer
+ *  when `.git` is a file (linked worktree). Returns the lock path or undefined. */
+function findIndexLock(repoDir: string): string | undefined {
+	const dotGit = path.join(repoDir, ".git");
+	let gitDir = dotGit;
+	try {
+		if (!fs.statSync(dotGit).isDirectory()) {
+			const content = fs.readFileSync(dotGit, "utf-8").trim();
+			const m = /^gitdir:\s*(.+)$/m.exec(content);
+			if (!m) return undefined;
+			gitDir = path.resolve(repoDir, m[1]!);
+		}
+	} catch {
+		return undefined;
+	}
+	const lock = path.join(gitDir, "index.lock");
+	return fs.existsSync(lock) ? lock : undefined;
+}
+
+/** Describe a failed git child: always the exit code, plus either the present
+ *  `index.lock` path (stale-lock incidents) or the child's stderr (named when
+ *  empty). Incident: a stale `.git/index.lock` made git exit 1 with empty stderr. */
+export function gitFailureDiagnostic(
+	cmd: string,
+	result: { status: number | null; stderr?: string | null },
+	repoDir: string,
+): string {
+	const err = String(result.stderr ?? "").trim();
+	const lock = findIndexLock(repoDir);
+	if (lock) return `${cmd} failed (exit ${result.status}; index.lock present at ${lock})`;
+	if (!err) return `${cmd} failed (exit ${result.status}, empty stderr)`;
+	return `${cmd} failed (exit ${result.status}; ${err.slice(0, 200)})`;
+}
+
 interface AllocOpts {
 	/** The phase's effective base cwd (where it would run without isolation). */
 	baseCwd: string;
@@ -181,7 +215,7 @@ export function allocateWorkspace(kind: WorkspaceKind, opts: AllocOpts): Workspa
 		const fb = allocateWorkspace("temp", opts);
 		return {
 			...fb,
-			note: `git worktree add failed (${String(add.stderr).trim().slice(0, 200)}); used a temp dir instead`,
+			note: `${gitFailureDiagnostic("git worktree add", add, top)}; used a temp dir instead`,
 		};
 	}
 	const teardown = () => {

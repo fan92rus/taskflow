@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { allocateWorkspace, isWorkspaceKeyword, WORKSPACE_KEYWORDS } from "../src/workspace.ts";
+import { allocateWorkspace, gitFailureDiagnostic, isWorkspaceKeyword, WORKSPACE_KEYWORDS } from "../src/workspace.ts";
 
 function mkTmp(prefix: string): string {
 	return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -91,6 +91,54 @@ test("worktree: in a non-git base, falls open to a temp dir with a note", () => 
 });
 
 const hasGit = spawnSync("git", ["--version"], { encoding: "utf-8" }).status === 0;
+
+test("gitFailureDiagnostic: reports the exit code and identifies a present index.lock", () => {
+	const repo = mkTmp("tf-ws-lock-");
+	try {
+		fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+		const lock = path.join(repo, ".git", "index.lock");
+		fs.writeFileSync(lock, "");
+		const note = gitFailureDiagnostic("git worktree add", { status: 1, stderr: "" }, repo);
+		assert.match(note, /exit 1/, `exit code is reported: ${note}`);
+		assert.match(note, /index\.lock present/, `lock is identified: ${note}`);
+		assert.ok(note.includes(lock), `lock path is named: ${note}`);
+		assert.ok(!note.includes("empty stderr"), "lock case does not claim empty stderr");
+	} finally {
+		fs.rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("gitFailureDiagnostic: distinguishes empty stderr from a real error message", () => {
+	const repo = mkTmp("tf-ws-nolock-");
+	try {
+		fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+		const empty = gitFailureDiagnostic("git stash push", { status: 1, stderr: "" }, repo);
+		assert.match(empty, /exit 1/, `exit code is reported: ${empty}`);
+		assert.match(empty, /empty stderr/, `empty stderr is named: ${empty}`);
+		const withErr = gitFailureDiagnostic("git stash push", { status: 128, stderr: "fatal: bad revision" }, repo);
+		assert.match(withErr, /exit 128/, `exit code is reported: ${withErr}`);
+		assert.match(withErr, /fatal: bad revision/, `stderr is carried: ${withErr}`);
+	} finally {
+		fs.rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("worktree: a failing git worktree add fails open with an exit-code diagnostic", { skip: !hasGit }, () => {
+	const repo = mkTmp("tf-ws-fail-");
+	const runsRoot = mkTmp("tf-ws-runs-");
+	try {
+		// A repo without commits: HEAD is unborn, so `worktree add ... HEAD` fails.
+		spawnSync("git", ["-C", repo, "init", "-q"], { encoding: "utf-8" });
+		const ws = allocateWorkspace("worktree", { baseCwd: repo, runId: "r", phaseId: "p", runsRoot });
+		assert.equal(ws.kind, "temp", "degrades to a temp dir");
+		assert.match(ws.note ?? "", /git worktree add failed \(exit \d+/, `note carries the exit code: ${ws.note}`);
+		assert.ok(fs.existsSync(ws.dir), "fallback temp dir exists");
+		ws.teardown();
+	} finally {
+		fs.rmSync(repo, { recursive: true, force: true });
+		fs.rmSync(runsRoot, { recursive: true, force: true });
+	}
+});
 
 test("worktree: in a real git repo, creates a worktree on a throwaway branch and removes it", { skip: !hasGit }, () => {
 	const repo = mkTmp("tf-ws-repo-");
