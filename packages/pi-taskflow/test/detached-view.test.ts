@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { emptyUsage, type RunState, type Taskflow } from "taskflow-core";
 import { createDetachedRunView, DETACHED_RUN_RESULT_TYPE } from "../src/detached-view.ts";
+import taskflowExtension from "../src/index.ts";
 
 const def: Taskflow = {
 	name: "detach-view",
@@ -302,6 +303,43 @@ test("detached view: repaints when live activity changes and falls back to the h
 	assert.equal(h.statuses.at(-1)!.text, lines[0], "without liveText the footer mirrors the first rendered line");
 });
 
+function flowState(status: RunState["status"], childIds: string[], runningChild?: string): RunState {
+	const s = state(status, { flow: status === "running" ? "running" : "done" });
+	s.def = { name: def.name, phases: [{ id: "flow", type: "flow", use: "nested" }] } as Taskflow;
+	s.phases.flow!.subProgress = {
+		done: childIds.length - (runningChild ? 1 : 0),
+		total: childIds.length,
+		running: runningChild ? 1 : 0,
+		failed: 0,
+	};
+	s.phases.flow!.childSnapshot = childIds.map((id) => ({
+		id,
+		status: id === runningChild ? "running" : status === "running" ? "pending" : "done",
+	})) as any;
+	return s;
+}
+
+test("detached view: a nested child transition repaints even when parent activity is unchanged", () => {
+	const first = flowState("running", ["plan", "work", "gates"], "work");
+	const second = flowState("running", ["plan", "work", "gates"], "gates");
+	const h = harness(first, [first, second]);
+	h.view.poll();
+	assert.match((h.widgets.at(-1)!.content as string[]).join("\n"), /work/);
+	h.view.poll();
+	const painted = h.widgets.filter((paint) => paint.content !== undefined);
+	assert.equal(painted.length, 2, "child status changes repaint the widget without a parent liveText change");
+	assert.match((painted.at(-1)!.content as string[]).join("\n"), /gates/);
+	assert.match(h.statuses.at(-1)!.text!, /gates/, "footer names the active nested stage");
+});
+
+test("detached view: footer shows the active nested stage while a flow runs", () => {
+	const running = flowState("running", ["plan", "work"], "work");
+	running.phases.flow!.liveText = "work activity";
+	const h = harness(running);
+	h.view.poll();
+	assert.match(h.statuses[0]!.text!, /detach-view › flow › work › work activity/);
+});
+
 test("detached view: tolerates load errors and terminalizes after a vanished run", () => {
 	let calls = 0;
 	const missing: any[] = [];
@@ -366,6 +404,33 @@ test("detached view property: 64 seeded snapshot sequences keep terminal invaria
 		assert.equal(widgets.at(-1), undefined, `case ${caseNo}: widget cleared at terminal state`);
 		assert.equal(view.finished, true);
 	}
+});
+
+function componentText(component: any): string {
+	if (typeof component?.text === "string") return component.text;
+	if (Array.isArray(component?.children)) return component.children.map(componentText).join("\n");
+	return "";
+}
+
+test("detached result renderer honors the host expanded flag", () => {
+	let renderer: ((message: any, options: any, theme: any) => any) | undefined;
+	taskflowExtension({
+		registerMessageRenderer: (_type: string, fn: typeof renderer) => { renderer = fn; },
+		on: () => {},
+		registerTool: () => {},
+		registerCommand: () => {},
+		hasUI: false,
+	} as any);
+	assert.equal(typeof renderer, "function", "the extension registers the detached result renderer");
+	const completed = state("completed", { work: "done" }, "FINAL OUTPUT");
+	const message = { details: { state: completed, finalOutput: "FINAL OUTPUT" } };
+	const theme: any = { fg: (_c: string, s: string) => s, bold: (s: string) => s };
+	const collapsed = componentText(renderer!(message, { expanded: false }, theme));
+	const expanded = componentText(renderer!(message, { expanded: true }, theme));
+	assert.match(collapsed, /Ctrl\+O to expand/);
+	assert.doesNotMatch(collapsed, /─── Result ───/);
+	assert.match(expanded, /─── Result ───/);
+	assert.match(expanded, /FINAL OUTPUT/, "Ctrl+O reveals the detached final output");
 });
 
 test("detached view: start/stop drives the injected timer", () => {

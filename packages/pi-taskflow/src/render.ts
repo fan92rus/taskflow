@@ -444,7 +444,9 @@ export function renderProgress(state: RunState, theme: Theme): string {
 			dep;
 
 		// Live activity sub-line (only while running, only if we have a message).
-		if (status === "running" && ps?.liveText) {
+		// A flow phase already shows its children's live text in the nested rows;
+		// repeating it on the parent wastes a line in the detached widget.
+		if (status === "running" && ps?.liveText && !(phase.type === "flow" && ps.childSnapshot?.length)) {
 			const indent = " ".repeat(2 + 2 + 2 + idW + 2);
 			const msg = ps.liveText.replace(/\s+/g, " ").trim();
 			const snip = msg.length > 88 ? `${msg.slice(0, 88)}…` : msg;

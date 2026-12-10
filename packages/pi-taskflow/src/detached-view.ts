@@ -70,7 +70,8 @@ function renderKey(state: RunState): string {
 		state.status,
 		Object.values(state.phases).map((p) => {
 			const it: PhaseStateWithIteration = p;
-			return [p.id, p.status, p.usage?.input ?? 0, p.usage?.output ?? 0, p.liveText ?? "", it.attempts ?? 0, it.iterationStartedAt ?? 0, it.iterationUsage?.cost ?? 0];
+			return [p.id, p.status, p.usage?.input ?? 0, p.usage?.output ?? 0, p.liveText ?? "", it.attempts ?? 0, it.iterationStartedAt ?? 0, it.iterationUsage?.cost ?? 0,
+			p.subProgress ?? null, it.childSnapshot ?? null];
 		}),
 		state.finalOutput ?? "",
 		state.flowName,
@@ -79,12 +80,18 @@ function renderKey(state: RunState): string {
 	]);
 }
 
-/** One short footer line: flow identity plus the live activity, never a param dump. */
+/** One short footer line: flow identity, the active nested stage (when any),
+ *  plus live activity — never a param dump. */
 function compactStatus(state: RunState, lines: string[]): string {
-	const running = Object.values(state.phases).find((phase) => phase.status === "running" && phase.liveText);
+	const phases = Object.values(state.phases);
+	const running = phases.find((phase) => phase.status === "running" && phase.liveText);
 	const live = running?.liveText?.replace(/\s+/g, " ").trim();
-	if (live) return `${state.flowName} › ${live.length > 88 ? `${live.slice(0, 88)}…` : live}`;
-	return lines[0] ?? state.flowName;
+	const flowPhase = phases.find((phase) => phase.status === "running" && phase.childSnapshot?.length);
+	const runningChild = flowPhase?.childSnapshot?.find((child) => child.status === "running");
+	const stage = flowPhase && runningChild ? `${flowPhase.id} › ${runningChild.id}` : "";
+	const prefix = stage ? `${state.flowName} › ${stage}` : state.flowName;
+	if (live) return `${prefix} › ${live.length > 88 ? `${live.slice(0, 88)}…` : live}`;
+	return stage ? prefix : lines[0] ?? state.flowName;
 }
 
 export function createDetachedRunView(opts: DetachedViewOptions): DetachedRunView {

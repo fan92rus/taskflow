@@ -609,8 +609,13 @@ export default function (pi: ExtensionAPI) {
 	bindIntercomWaitEvents(pi, (event) => waitHost.emitWaitEvent(event));
 	// Test hosts (and older Pi builds) may expose only a subset of ExtensionAPI.
 	if (typeof pi.registerMessageRenderer === "function") {
-		pi.registerMessageRenderer<any>(DETACHED_RUN_RESULT_TYPE, (message, _options, theme) =>
-			renderRunResult(message.details?.state, message.details?.finalOutput ?? "", theme, false));
+		pi.registerMessageRenderer<any>(DETACHED_RUN_RESULT_TYPE, (message, options, theme) =>
+			renderRunResult(
+				message.details?.state,
+				message.details?.finalOutput ?? "",
+				theme,
+				Boolean((options as { expanded?: boolean } | undefined)?.expanded),
+			));
 	}
 	pi.on("session_shutdown", async () => { await webCommand.close(); });
 

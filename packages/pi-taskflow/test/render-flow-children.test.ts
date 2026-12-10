@@ -83,3 +83,11 @@ test("renderProgress: no childSnapshot renders exactly as before", () => {
 	assert.ok(!without.includes("earlier") && !without.includes("later"), "absent snapshot draws no markers");
 	assert.ok(!without.includes("↳"), "absent snapshot does not change the parent row");
 });
+
+test("renderProgress: a flow with children shows child live text without a duplicate parent line", () => {
+	const s = mkState([child("plan", "done"), child("work", "running", "running npm test")]);
+	s.phases.flow!.liveText = "running npm test";
+	const lines = renderProgress(s, theme).split("\n");
+	assert.ok(lines.some((l) => l.includes("work") && l.includes("running npm test")), "nested row carries the stage and its live text");
+	assert.ok(!lines.some((l) => l.includes("› running npm test")), "parent live line is suppressed when children are shown");
+});
