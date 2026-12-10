@@ -409,12 +409,13 @@ function railGlyph(i: number, size: number): string {
 }
 
 /** Nested-flow display window: <=12 rows are all shown; beyond that only a
- *  5/5 window around the focus child (first running, else the last child). */
+ *  5/5 window around the focus child (first running, else the last child).
+ *  The window applies at EVERY nesting level (taskflow-m3a). */
 export const FLOW_CHILDREN_ALL = 12;
 const FLOW_CHILD_SIDE = 5;
 const FLOW_CHILD_MAX_ROWS = FLOW_CHILD_SIDE * 2 + 1;
 
-function flowChildLines(snapshot: FlowChildSnapshot[], theme: Theme): string[] {
+function flowChildLines(snapshot: FlowChildSnapshot[], theme: Theme, indent = 6): string[] {
 	if (snapshot.length === 0) return [];
 	const running = snapshot.findIndex((c) => c.status === "running");
 	const focus = running >= 0 ? running : snapshot.length - 1;
@@ -426,18 +427,25 @@ function flowChildLines(snapshot: FlowChildSnapshot[], theme: Theme): string[] {
 	}
 	const rows = snapshot.slice(start, end);
 	const idWidth = Math.max(...rows.map((c) => c.id.length));
+	const pad = " ".repeat(indent);
 	const lines: string[] = [];
-	if (start > 0) lines.push(`        ${theme.fg("dim", `… ${start} earlier`)}`);
+	if (start > 0) lines.push(`${pad}  ${theme.fg("dim", `… ${start} earlier`)}`);
 	for (const child of rows) {
 		const meta = flowChildMeta(child);
 		const metaText = meta ? `  ${theme.fg("dim", meta)}` : "";
 		const detail = child.liveText ? `  ${theme.fg("dim", "↳ ")}${theme.fg("muted", child.liveText)}` : "";
 		lines.push(
-			`      ${icon(child.status, theme)} ${theme.fg("text", child.id.padEnd(idWidth))}${metaText}${detail}`,
+			`${pad}${icon(child.status, theme)} ${theme.fg("text", child.id.padEnd(idWidth))}${metaText}${detail}`,
 		);
+		// Recurse into LIVE flow children only: a terminal child stays collapsed
+		// (6759789 behavior) and never expands its grandchildren.
+		const terminal = child.status === "done" || child.status === "failed";
+		if (!terminal && child.children && child.children.length > 0) {
+			lines.push(...flowChildLines(child.children, theme, indent + 4));
+		}
 	}
 	const later = snapshot.length - end;
-	if (later > 0) lines.push(`        ${theme.fg("dim", `… ${later} later`)}`);
+	if (later > 0) lines.push(`${pad}  ${theme.fg("dim", `… ${later} later`)}`);
 	return lines;
 }
 

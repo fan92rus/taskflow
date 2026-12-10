@@ -46,6 +46,7 @@ export function buildFlowChildSnapshot(
 			...(liveText !== undefined ? { liveText } : {}),
 			...(error !== undefined ? { error } : {}),
 			...(ps?.model !== undefined ? { model: ps.model } : {}),
+			...(ps?.childSnapshot !== undefined ? { children: ps.childSnapshot } : {}),
 			...(ps?.usage !== undefined
 				? {
 						usage: {

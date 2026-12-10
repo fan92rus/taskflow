@@ -113,6 +113,10 @@ export interface FlowChildSnapshot {
 	usage?: FlowChildUsage;
 	/** Flattened, <=120-char error tail of a failed child, display-only. */
 	error?: string;
+	/** Nested projection of a flow child's own childSnapshot (taskflow-m3a).
+	 *  Depth equals the actual run depth — no arbitrary cap. Display-only: never
+	 *  read by the scheduler, cache, resume, graft or final-output paths. */
+	children?: FlowChildSnapshot[];
 }
 
 export interface PhaseState {

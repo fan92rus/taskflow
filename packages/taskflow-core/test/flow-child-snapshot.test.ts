@@ -173,3 +173,36 @@ test("flow child snapshot: existing phase states without the field are unaffecte
 	assert.equal(res.ok, true);
 	assert.equal(res.state.phases.flow?.childSnapshot?.length, 1);
 });
+
+test("flow child snapshot: a nested flow child projects its own childSnapshot as children", () => {
+	const childState = {
+		id: "mid",
+		status: "running" as const,
+		output: "SECRET_MID_OUTPUT",
+		liveText: "mid live",
+		// The nested childSnapshot is itself built by buildFlowChildSnapshot in a
+		// real run, so it never carries output/json — mirror that shape here.
+		childSnapshot: [
+			{ id: "g1", status: "done" as const, liveText: "g1 live" },
+			{ id: "g2", status: "running" as const },
+		],
+	};
+	const rows = buildFlowChildSnapshot(
+		{ phases: [{ id: "mid", type: "flow" }] as unknown as Taskflow["phases"] },
+		{ mid: childState },
+	);
+	assert.equal(rows.length, 1);
+	assert.equal(rows[0]!.children?.length, 2, "the nested child's own snapshot is projected as children");
+	assert.deepEqual(rows[0]!.children!.map((c) => c.id), ["g1", "g2"]);
+	assert.equal(rows[0]!.children![0]!.liveText, "g1 live");
+	assert.ok(!JSON.stringify(rows).includes("SECRET"), "no output leaks at the nested level");
+	assert.ok(!("output" in rows[0]!.children![0]!) && !("json" in rows[0]!.children![0]!), "nested children carry no output/json fields");
+});
+
+test("flow child snapshot: a child without a nested snapshot has no children field", () => {
+	const rows = buildFlowChildSnapshot(
+		{ phases: [{ id: "plain", type: "agent" }] as unknown as Taskflow["phases"] },
+		{ plain: { id: "plain", status: "done" } },
+	);
+	assert.equal(rows[0]!.children, undefined, "legacy flat rows stay unaffected");
+});
