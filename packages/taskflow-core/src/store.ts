@@ -1339,8 +1339,21 @@ function readFlowFile(
 ): LoadResult<SavedFlow> {
 	const r = loadStableSource(filePath, (raw) => parseJsonc(raw) as Taskflow, budget, allowedRootReal);
 	if (!r.ok) return r;
-	if (!r.value.value?.name) {
+	const candidate: unknown = r.value.value;
+	const shape = candidate && typeof candidate === "object" && !Array.isArray(candidate)
+		? candidate as Record<string, unknown>
+		: null;
+	if (!shape || typeof shape.name !== "string" || shape.name.length === 0) {
 		return { ok: false, reason: "unparseable", path: filePath, detail: "parsed OK but missing required field: name" };
+	}
+	// `version` is optional in the Taskflow schema (default 1), but a present
+	// value must be numeric; validating it here stops stray JSON sidecars from
+	// being admitted as runnable definitions without breaking legacy flows.
+	if (shape.version !== undefined && (typeof shape.version !== "number" || !Number.isFinite(shape.version))) {
+		return { ok: false, reason: "unparseable", path: filePath, detail: "parsed OK but invalid field: version" };
+	}
+	if (!Array.isArray(shape.phases) || shape.phases.length === 0) {
+		return { ok: false, reason: "unparseable", path: filePath, detail: "parsed OK but missing required field: phases" };
 	}
 	const materialized = materializeTaskFiles(r.value.value, {
 		filePath: r.value.filePath,
@@ -1378,8 +1391,17 @@ function codePointCompare(a: string, b: string): number {
 	return left.length - right.length;
 }
 
+/** Backup/temp siblings produced by atomic writes are not flow definitions.
+ *  Match the `.bak*` / `.tmp*` suffixes anywhere in the basename: the
+ *  pi-agile incident used `<flow>.bak-<run>.json` next to real definitions. */
+function isBackupOrTempArtifact(name: string): boolean {
+	const lower = name.toLowerCase();
+	return lower.includes(".bak") || lower.includes(".tmp");
+}
+
 function isFlowDefinitionFile(name: string): boolean {
-	return name.endsWith(".json") && !name.endsWith(".meta.json") && !name.endsWith(".flowir.json");
+	return name.endsWith(".json") && !isBackupOrTempArtifact(name) &&
+		!name.endsWith(".meta.json") && !name.endsWith(".flowir.json");
 }
 
 /** The 0.2.9 top-level scanner excluded only metadata sidecars. In particular,
@@ -1387,7 +1409,7 @@ function isFlowDefinitionFile(name: string): boolean {
  * must remain discoverable. The new nested convention can still reserve that
  * suffix for generated FlowIR artifacts. */
 function isLegacyFlowDefinitionFile(name: string): boolean {
-	return name.endsWith(".json") && !name.endsWith(".meta.json");
+	return name.endsWith(".json") && !isBackupOrTempArtifact(name) && !name.endsWith(".meta.json");
 }
 
 function isPhysicallyContained(rootReal: string, candidateReal: string): boolean {

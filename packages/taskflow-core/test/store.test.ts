@@ -373,6 +373,71 @@ test("listFlows: preserves legacy discovery of hidden top-level JSON definitions
 	}
 });
 
+test("listFlows: ignores *.bak* / *.tmp* siblings next to real definitions", () => {
+	const cwd = makeTmpCwd();
+	try {
+		const root = path.join(cwd, ".pi", "taskflows");
+		fs.mkdirSync(root, { recursive: true });
+		fs.writeFileSync(path.join(root, "real-flow.json"), JSON.stringify(minimalFlow("real-flow")), "utf8");
+		fs.writeFileSync(
+			path.join(root, "real-flow.bak-hspo.json"),
+			JSON.stringify(minimalFlow("backup-flow")),
+			"utf8",
+		);
+		fs.writeFileSync(
+			path.join(root, "draft.tmp-123.json"),
+			JSON.stringify(minimalFlow("draft-flow")),
+			"utf8",
+		);
+		const nestedDir = path.join(root, "flows", "nested");
+		fs.mkdirSync(nestedDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(nestedDir, "nested.tmp-456.json"),
+			JSON.stringify(minimalFlow("nested-draft-flow")),
+			"utf8",
+		);
+
+		const projectNames = listFlows(cwd).filter((f) => f.scope === "project").map((f) => f.name);
+		assert.deepEqual(projectNames, ["real-flow"]);
+		assert.equal(getFlow(cwd, "backup-flow"), null);
+		assert.equal(getFlow(cwd, "draft-flow"), null);
+		assert.equal(getFlow(cwd, "nested-draft-flow"), null);
+		const diagnosed = getFlowDiagnosed(cwd, "backup-flow");
+		assert.equal(diagnosed.ok, false);
+		if (!diagnosed.ok) assert.equal(diagnosed.reason, "missing");
+	} finally {
+		cleanup(cwd);
+	}
+});
+
+test("listFlows: validates definition structure and tolerates legacy flows without version", () => {
+	const cwd = makeTmpCwd();
+	try {
+		const root = path.join(cwd, ".pi", "taskflows");
+		fs.mkdirSync(root, { recursive: true });
+		fs.writeFileSync(path.join(root, "legacy.json"), JSON.stringify(minimalFlow("legacy-flow")), "utf8");
+		fs.writeFileSync(path.join(root, "no-phases.json"), JSON.stringify({ name: "no-phases" }), "utf8");
+		fs.writeFileSync(
+			path.join(root, "bad-version.json"),
+			JSON.stringify({ ...minimalFlow("bad-version"), version: "one" }),
+			"utf8",
+		);
+		fs.writeFileSync(
+			path.join(root, "bad-phases.json"),
+			JSON.stringify({ name: "bad-phases", version: 1, phases: "nope" }),
+			"utf8",
+		);
+
+		const projectNames = listFlows(cwd).filter((f) => f.scope === "project").map((f) => f.name);
+		assert.deepEqual(projectNames, ["legacy-flow"]);
+		assert.equal(getFlow(cwd, "no-phases"), null);
+		assert.equal(getFlow(cwd, "bad-version"), null);
+		assert.equal(getFlow(cwd, "bad-phases"), null);
+	} finally {
+		cleanup(cwd);
+	}
+});
+
 test("saveFlow: preserves legacy discovery for flow names ending in .flowir", () => {
 	const cwd = makeTmpCwd();
 	try {
