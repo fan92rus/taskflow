@@ -65,7 +65,13 @@ export interface TaskflowLaunchRequest extends TaskflowDefinitionSource {
 	reusedFromSearch?: boolean;
 }
 
-export function resolveTaskflowDefinition(cwd: string, source: TaskflowDefinitionSource): {
+type ValidationOptions = NonNullable<Parameters<typeof validateTaskflow>[1]>;
+
+export function resolveTaskflowDefinition(
+	cwd: string,
+	source: TaskflowDefinitionSource,
+	options: Pick<ValidationOptions, "resolveFlow"> = {},
+): {
 	def: Taskflow;
 	filePath?: string;
 	sourceDirIdentity?: DirectoryIdentity;
@@ -93,7 +99,7 @@ export function resolveTaskflowDefinition(cwd: string, source: TaskflowDefinitio
 				throw new Error(`Invalid shorthand: ${e instanceof Error ? e.message : String(e)}`);
 			}
 		}
-		const validation = validateTaskflow(candidate);
+		const validation = validateTaskflow(candidate, { cwd, resolveFlow: options.resolveFlow });
 		if (!validation.ok) throw new Error(`Invalid taskflow:\n- ${validation.errors.join("\n- ")}`);
 		return { def: candidate as Taskflow, filePath, sourceDirIdentity };
 	}

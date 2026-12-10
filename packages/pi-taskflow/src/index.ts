@@ -58,6 +58,11 @@ import {
 } from "taskflow-core";
 import { type UsageStats } from "taskflow-core";
 import { type Taskflow, validateTaskflow, desugar, isShorthand } from "taskflow-core";
+
+/** Static gates must see the same saved children the runtime loader sees. */
+function resolveSavedFlow(cwd: string | undefined): (name: string) => Taskflow | undefined {
+	return (name) => getFlow(cwd ?? process.cwd(), name)?.def;
+}
 import {
 	getFlow,
 	getFlowDiagnosed,
@@ -928,11 +933,14 @@ export default function (pi: ExtensionAPI) {
 					return errorResult(action, "Provide 'define' (DSL) or 'name' (saved flow) to verify.");
 				}
 				// Schema validation first
-				const vr = validateTaskflow(def, { cwd: ctx.cwd ? String(ctx.cwd) : undefined });
+				const vr = validateTaskflow(def, { cwd: ctx.cwd ? String(ctx.cwd) : undefined, resolveFlow: resolveSavedFlow(ctx.cwd) });
 				if (!vr.ok) {
 					return errorResult(action, `Schema validation failed:\n${vr.errors.join("\n")}`);
 				}
-				const result = verifyTaskflow({ name: def.name!, phases: def.phases!, budget: def.budget, concurrency: def.concurrency });
+				const result = verifyTaskflow(
+					{ name: def.name!, phases: def.phases!, budget: def.budget, concurrency: def.concurrency },
+					{ resolveFlow: resolveSavedFlow(ctx.cwd) },
+				);
 				const lines: string[] = [];
 				lines.push(`# Verification of "${def.name}"`);
 				lines.push("");
@@ -1297,13 +1305,13 @@ export default function (pi: ExtensionAPI) {
 			// Save (and the retired run mode) resolve the definition without launching.
 			if (action === "save" || params.detach !== true) {
 				let def: Taskflow;
-				try { ({ def } = resolveTaskflowDefinition(ctx.cwd, source)); } catch (error) {
+				try { ({ def } = resolveTaskflowDefinition(ctx.cwd, source, { resolveFlow: resolveSavedFlow(ctx.cwd) })); } catch (error) {
 					return errorResult(action, error instanceof Error ? error.message : String(error));
 				}
 				if (params.detach !== true && action !== "save") {
 					return errorResult(action, 'Synchronous taskflow runs are retired. Set detach:true to run this taskflow in the background.');
 				}
-				const v = validateTaskflow(def);
+				const v = validateTaskflow(def, { cwd: ctx.cwd ? String(ctx.cwd) : undefined, resolveFlow: resolveSavedFlow(ctx.cwd) });
 				if (!v.ok) return errorResult(action, `Invalid taskflow:\n- ${v.errors.join("\n- ")}`);
 				const scope = params.scope ?? "project";
 				// RFC library: write a sidecar .meta.json alongside the flow so search can
