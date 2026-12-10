@@ -62,6 +62,7 @@ backup/
 # Local Dolt state files and recovery artifacts (never version these)
 dolt
 dolt-*
+dolt.*
 .br_recovery/
 .vacuum-rebuild-*.tmp*
 
