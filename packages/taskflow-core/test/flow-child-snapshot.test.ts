@@ -206,3 +206,21 @@ test("flow child snapshot: a child without a nested snapshot has no children fie
 	);
 	assert.equal(rows[0]!.children, undefined, "legacy flat rows stay unaffected");
 });
+
+test("flow child snapshot: the nested children projection is isolated from later source mutation", () => {
+	// taskflow-m3a.1 minor: the projection must be a defensive copy, so a future
+	// writer mutating childSnapshot rows after projection cannot corrupt the
+	// display snapshot.
+	const childState = {
+		id: "mid",
+		status: "running" as const,
+		childSnapshot: [{ id: "g1", status: "running" as const, liveText: "first" }],
+	};
+	const rows = buildFlowChildSnapshot(
+		{ phases: [{ id: "mid", type: "flow" }] as unknown as Taskflow["phases"] },
+		{ mid: childState },
+	);
+	childState.childSnapshot[0]!.liveText = "mutated";
+	assert.equal(rows[0]!.children![0]!.liveText, "first", "projection keeps the projected value");
+	assert.equal(rows[0]!.children![0]!.status, "running", "projection keeps the projected status");
+});

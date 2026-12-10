@@ -46,7 +46,9 @@ export function buildFlowChildSnapshot(
 			...(liveText !== undefined ? { liveText } : {}),
 			...(error !== undefined ? { error } : {}),
 			...(ps?.model !== undefined ? { model: ps.model } : {}),
-			...(ps?.childSnapshot !== undefined ? { children: ps.childSnapshot } : {}),
+			// Defensive shallow copy (taskflow-m3a.1): the display projection is
+			// isolated from later mutation of the source childSnapshot rows.
+			...(ps?.childSnapshot !== undefined ? { children: ps.childSnapshot.map((c) => ({ ...c })) } : {}),
 			...(ps?.usage !== undefined
 				? {
 						usage: {
