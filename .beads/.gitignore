@@ -59,6 +59,12 @@ backup/
 # Per-project environment file (Dolt connection config, GH#2520)
 .env
 
+# Local Dolt state files and recovery artifacts (never version these)
+dolt
+dolt-*
+.br_recovery/
+.vacuum-rebuild-*.tmp*
+
 # Legacy files (from pre-Dolt versions)
 *.db
 *.db?*
