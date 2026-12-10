@@ -79,7 +79,8 @@ export function formatCost(cost: number): string {
 }
 
 function costStr(usage: UsageStats | undefined, theme: Theme): string {
-	if (!usage?.cost) return "";
+	// Measured zero cost is displayed like any other cost; only missing usage hides it.
+	if (!usage) return "";
 	return theme.fg("muted", formatCost(usage.cost));
 }
 
@@ -106,7 +107,7 @@ function flowSummaryDetail(state: RunState, ps: PhaseState): string {
 	const time = ps.startedAt ? elapsed(phaseElapsed(ps)) : "—";
 	const model = shortModel(snapshot.find((c) => c.model)?.model) || "—";
 	const usage = ps.usage;
-	const cost = usage ? (usage.cost === 0 ? "$0.00" : formatCost(usage.cost)) : "—";
+	const cost = usage ? formatCost(usage.cost) : "—";
 	const tokens = usage
 		? `${formatTokens(usage.input + usage.output + usage.cacheRead + usage.cacheWrite)} tok`
 		: "—";
