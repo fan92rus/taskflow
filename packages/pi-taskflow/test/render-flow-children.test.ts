@@ -29,8 +29,13 @@ function mkState(childSnapshot?: FlowChildSnapshot[]): RunState {
 	};
 }
 
-function child(id: string, status: FlowChildSnapshot["status"] = "done", liveText?: string): FlowChildSnapshot {
-	return { id, status, ...(liveText ? { liveText } : {}) };
+function child(
+	id: string,
+	status: FlowChildSnapshot["status"] = "done",
+	liveText?: string,
+	extra: Partial<FlowChildSnapshot> = {},
+): FlowChildSnapshot {
+	return { id, status, ...(liveText ? { liveText } : {}), ...extra };
 }
 
 function rowIds(lines: string[]): string[] {
@@ -90,4 +95,27 @@ test("renderProgress: a flow with children shows child live text without a dupli
 	const lines = renderProgress(s, theme).split("\n");
 	assert.ok(lines.some((l) => l.includes("work") && l.includes("running npm test")), "nested row carries the stage and its live text");
 	assert.ok(!lines.some((l) => l.includes("› running npm test")), "parent live line is suppressed when children are shown");
+});
+
+test("renderProgress: child rows show short model and accumulated cost", () => {
+	const snap = [child("work", "running", undefined, {
+		model: "vllm-router/qwen4-35b-a3b",
+		usage: { input: 1200, output: 300, cacheRead: 40, cacheWrite: 5, cost: 0.38 },
+	})];
+	const lines = renderProgress(mkState(snap), theme).split("\n");
+	const row = lines.find((l) => l.includes("work"))!;
+	assert.match(row, /qwen4-35b-a3b/, "model is clipped to the last segment");
+	assert.match(row, /\$0\.38/, "accumulated child cost is visible");
+	assert.doesNotMatch(row, /vllm-router\//, "full provider prefix is not rendered");
+});
+
+test("renderProgress: flow header cost is not double counted from the child snapshot", () => {
+	const snap = Array.from({ length: 6 }, (_, i) => child(`c${i}`, "done", undefined, {
+		usage: { input: 10, output: 10, cacheRead: 0, cacheWrite: 0, cost: 0.38 },
+	}));
+	const s = mkState(snap);
+	s.phases.flow!.usage = { ...emptyUsage(), cost: 0.38 };
+	const header = renderProgress(s, theme).split("\n")[0]!;
+	assert.match(header, /\$0\.38/, "header shows the aggregated flow usage once");
+	assert.doesNotMatch(header, /\$2\./, "snapshot usage is never summed into the header a second time");
 });

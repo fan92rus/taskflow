@@ -53,7 +53,8 @@ test("flow child snapshot: progress path exposes def-ordered children without ou
 			// A long, multi-line activity tick: the snapshot must collapse and cap it.
 			opts.onLive?.({
 				text: `  alpha\nbeta   ${"z".repeat(120)}`,
-				usage: emptyUsage(),
+				usage: { ...emptyUsage(), input: 100, output: 20, cacheRead: 3, cacheWrite: 4, cost: 0.05 },
+				model: "vllm-router/qwen4-35b-a3b",
 			});
 			return {
 				agent: agentName,
@@ -61,7 +62,8 @@ test("flow child snapshot: progress path exposes def-ordered children without ou
 				exitCode: 0,
 				output: `SECRET_OUTPUT_FROM_${agentName}`,
 				stderr: "",
-				usage: { ...emptyUsage(), output: 10, turns: 1 },
+				usage: { ...emptyUsage(), input: 100, output: 10, cacheRead: 3, cacheWrite: 4, turns: 1, cost: 0.12 },
+				model: "vllm-router/qwen4-35b-a3b",
 				stopReason: "end",
 			};
 		},
@@ -94,6 +96,25 @@ test("flow child snapshot: progress path exposes def-ordered children without ou
 	);
 	const seenLive = progress.flat().find((c) => c.liveText !== undefined);
 	assert.ok(seenLive?.liveText?.startsWith("alpha beta"), "liveText whitespace collapsed");
+
+	const liveWithMeta = progress.flat().find((c) => c.usage?.cost === 0.05);
+	assert.equal(liveWithMeta?.model, "vllm-router/qwen4-35b-a3b", "live child model is display-only telemetry");
+	assert.deepEqual(
+		liveWithMeta?.usage,
+		{ input: 100, output: 20, cacheRead: 3, cacheWrite: 4, cost: 0.05 },
+		"live child usage carries the display cost/token fields",
+	);
+	const finished = final.find((c) => c.id === "first");
+	assert.equal(finished?.model, "vllm-router/qwen4-35b-a3b", "terminal child keeps its model");
+	assert.deepEqual(
+		finished?.usage,
+		{ input: 100, output: 10, cacheRead: 3, cacheWrite: 4, cost: 0.12 },
+		"terminal child keeps accumulated display usage",
+	);
+	for (const child of [...final, ...progress.flat()]) {
+		if (!child.usage) continue;
+		assert.deepEqual(Object.keys(child.usage).sort(), ["cacheRead", "cacheWrite", "cost", "input", "output"]);
+	}
 });
 
 test("flow child snapshot: existing phase states without the field are unaffected", async () => {

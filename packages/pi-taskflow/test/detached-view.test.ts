@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { emptyUsage, type RunState, type Taskflow } from "taskflow-core";
+import { emptyUsage, type FlowChildSnapshot, type RunState, type Taskflow } from "taskflow-core";
 import { createDetachedRunView, DETACHED_RUN_RESULT_TYPE } from "../src/detached-view.ts";
 import taskflowExtension from "../src/index.ts";
 
@@ -454,4 +454,32 @@ test("detached view: start/stop drives the injected timer", () => {
 	view.stop();
 	assert.equal(cleared, 1);
 	assert.equal(view.finished, true);
+});
+
+test("detached view: truncated flow footer names the active child model and cost", () => {
+	const running = state("running", { flow: "running" });
+	const children: FlowChildSnapshot[] = Array.from({ length: 13 }, (_, i) => ({
+		id: `c${String(i).padStart(2, "0")}`,
+		status: i === 8 ? "running" : "done",
+		...(i === 8
+			? {
+					model: "vllm-router/qwen4-35b-a3b",
+					usage: { input: 1200, output: 300, cacheRead: 40, cacheWrite: 5, cost: 0.38 },
+				}
+			: {}),
+	}));
+	running.phases.flow = {
+		id: "flow",
+		status: "running",
+		usage: emptyUsage(),
+		subProgress: { done: 8, total: 13, running: 1, failed: 0 },
+		childSnapshot: children,
+	};
+	const h = harness(running);
+	h.view.poll();
+	const footer = h.statuses[0]?.text ?? "";
+	assert.match(footer, /flow › c08/, "footer names the active nested stage");
+	assert.match(footer, /qwen4-35b-a3b/, "footer uses the short model id");
+	assert.match(footer, /\$0\.38/, "footer shows accumulated child cost");
+	assert.doesNotMatch(footer, /vllm-router\//, "provider prefix is not rendered in the footer");
 });

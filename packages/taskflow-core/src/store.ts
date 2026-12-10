@@ -87,6 +87,16 @@ function errMessage(e: unknown): string {
 /** @internal */
 export type PhaseStatus = "pending" | "running" | "done" | "failed" | "skipped";
 
+/** Display-only usage fields of one nested child. Deliberately excludes
+ *  contextTokens/turns (point-in-time gauges) and all output data. */
+export interface FlowChildUsage {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	cost: number;
+}
+
 /** Display-only projection of one nested `flow` phase. Never read by the
  *  scheduler, cache, resume, graft promotion or final-output resolution. */
 export interface FlowChildSnapshot {
@@ -97,6 +107,10 @@ export interface FlowChildSnapshot {
 	attempts?: number;
 	/** Collapsed, <=80-char activity line. Never an agent output or JSON. */
 	liveText?: string;
+	/** Model that produced this child's live/terminal result, display-only. */
+	model?: string;
+	/** Accumulated usage for this child, display-only. */
+	usage?: FlowChildUsage;
 }
 
 export interface PhaseState {

@@ -26,7 +26,7 @@ function icon(status: PhaseState["status"], theme: Theme): string {
 	return theme.fg(i.color as any, i.ch);
 }
 
-function shortModel(model?: string): string {
+export function shortModel(model?: string): string {
 	if (!model) return "";
 	return model.split("/").pop() ?? model;
 }
@@ -74,12 +74,22 @@ function agentRole(phase: Phase, ps: PhaseState | undefined, theme: Theme): stri
 	return theme.fg("accent", role) + theme.fg("dim", `（${model}）`);
 }
 
+export function formatCost(cost: number): string {
+	return cost >= 0.01 ? `$${cost.toFixed(2)}` : `$${cost.toFixed(4)}`;
+}
+
 function costStr(usage: UsageStats | undefined, theme: Theme): string {
 	if (!usage?.cost) return "";
-	const c = usage.cost;
-	return c >= 0.01
-		? theme.fg("muted", `$${c.toFixed(2)}`)
-		: theme.fg("muted", `$${c.toFixed(4)}`);
+	return theme.fg("muted", formatCost(usage.cost));
+}
+
+/** Display meta for a child row/footer: short model id + accumulated cost. */
+export function flowChildMeta(child: Pick<FlowChildSnapshot, "model" | "usage">): string {
+	const parts: string[] = [];
+	const model = shortModel(child.model);
+	if (model) parts.push(model);
+	if (child.usage) parts.push(formatCost(child.usage.cost));
+	return parts.join(" · ");
 }
 
 function aggregateCost(state: RunState): number {
@@ -368,7 +378,7 @@ function railGlyph(i: number, size: number): string {
 
 /** Nested-flow display window: <=12 rows are all shown; beyond that only a
  *  5/5 window around the focus child (first running, else the last child). */
-const FLOW_CHILDREN_ALL = 12;
+export const FLOW_CHILDREN_ALL = 12;
 const FLOW_CHILD_SIDE = 5;
 const FLOW_CHILD_MAX_ROWS = FLOW_CHILD_SIDE * 2 + 1;
 
@@ -387,9 +397,11 @@ function flowChildLines(snapshot: FlowChildSnapshot[], theme: Theme): string[] {
 	const lines: string[] = [];
 	if (start > 0) lines.push(`        ${theme.fg("dim", `… ${start} earlier`)}`);
 	for (const child of rows) {
+		const meta = flowChildMeta(child);
+		const metaText = meta ? `  ${theme.fg("dim", meta)}` : "";
 		const detail = child.liveText ? `  ${theme.fg("dim", "↳ ")}${theme.fg("muted", child.liveText)}` : "";
 		lines.push(
-			`      ${icon(child.status, theme)} ${theme.fg("text", child.id.padEnd(idWidth))}${detail}`,
+			`      ${icon(child.status, theme)} ${theme.fg("text", child.id.padEnd(idWidth))}${metaText}${detail}`,
 		);
 	}
 	const later = snapshot.length - end;

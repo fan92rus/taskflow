@@ -9,7 +9,7 @@
  */
 
 import { loadRun as coreLoadRun, type PhaseStateWithIteration, type RunState } from "taskflow-core";
-import { renderProgress, summarizeRun } from "./render.ts";
+import { FLOW_CHILDREN_ALL, flowChildMeta, renderProgress, summarizeRun } from "./render.ts";
 
 export const DETACHED_RUN_RESULT_TYPE = "taskflow-run-result";
 
@@ -88,7 +88,13 @@ function compactStatus(state: RunState, lines: string[]): string {
 	const live = running?.liveText?.replace(/\s+/g, " ").trim();
 	const flowPhase = phases.find((phase) => phase.status === "running" && phase.childSnapshot?.length);
 	const runningChild = flowPhase?.childSnapshot?.find((child) => child.status === "running");
-	const stage = flowPhase && runningChild ? `${flowPhase.id} › ${runningChild.id}` : "";
+	// Only a truncated child window needs the active child's model/cost in the
+	// footer — with a full window those fields are already on its row.
+	const truncated = (flowPhase?.childSnapshot?.length ?? 0) > FLOW_CHILDREN_ALL;
+	const meta = truncated && runningChild ? flowChildMeta(runningChild) : "";
+	const stage = flowPhase && runningChild
+		? `${flowPhase.id} › ${runningChild.id}${meta ? ` · ${meta}` : ""}`
+		: "";
 	const prefix = stage ? `${state.flowName} › ${stage}` : state.flowName;
 	if (live) return `${prefix} › ${live.length > 88 ? `${live.slice(0, 88)}…` : live}`;
 	return stage ? prefix : lines[0] ?? state.flowName;

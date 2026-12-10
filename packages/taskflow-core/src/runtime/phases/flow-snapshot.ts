@@ -38,6 +38,18 @@ export function buildFlowChildSnapshot(
 			...(ps?.endedAt !== undefined ? { endedAt: ps.endedAt } : {}),
 			...(ps?.attempts !== undefined ? { attempts: ps.attempts } : {}),
 			...(liveText !== undefined ? { liveText } : {}),
+			...(ps?.model !== undefined ? { model: ps.model } : {}),
+			...(ps?.usage !== undefined
+				? {
+						usage: {
+							input: ps.usage.input,
+							output: ps.usage.output,
+							cacheRead: ps.usage.cacheRead,
+							cacheWrite: ps.usage.cacheWrite,
+							cost: ps.usage.cost,
+						},
+					}
+				: {}),
 		});
 	}
 	return rows;
