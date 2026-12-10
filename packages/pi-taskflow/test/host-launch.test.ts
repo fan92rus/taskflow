@@ -240,6 +240,16 @@ test("host launch: an inline sub-flow resolves a stored flow{use} child from the
 test("host launch: an inline sub-flow still fails closed when its flow{use} child is absent", async (t) => {
 	const { host } = fixture(t);
 	host.start = () => assert.fail("invalid requests must not spawn");
+	// Conjunction, not a disjunction (taskflow-02j.15): the fail-closed message
+	// must carry the wrapper, the strict-interpolation promotion AND the child
+	// name — an unrelated failure cannot satisfy all three.
 	await assert.rejects(host.launch({ define: inlineSubflowUseParent("host-launch-inline-never-saved") }),
-		/Strict interpolation|cannot be resolved statically|Invalid taskflow/);
+		(error: unknown) => {
+			const message = error instanceof Error ? error.message : String(error);
+			assert.ok(message.includes("Invalid taskflow"), `fail-closed wrapper present: ${message}`);
+			assert.ok(/Strict interpolation|cannot be resolved statically/.test(message),
+				`strict-interpolation promotion present: ${message}`);
+			assert.ok(message.includes("host-launch-inline-never-saved"), `the absent child is named: ${message}`);
+			return true;
+		});
 });

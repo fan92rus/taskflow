@@ -127,12 +127,13 @@ export function resolveTaskflowDefinition(
  * Interpolated string defs still resolve and validate in the runtime.
  * resolveFlow/cwd mirror the top-level stored-child policy (02j.6): a present
  * flow{use} child inside an inline sub-flow must resolve from the store; absent
- * children still fail closed. */
+ * children still fail closed. Both parameters are REQUIRED (taskflow-02j.15):
+ * a future caller cannot forget forwarding them — the compiler enforces it. */
 function validateInlineSubflows(
 	def: Taskflow,
-	parents: string[] = [],
-	resolveFlow?: (name: string) => Taskflow | undefined,
-	cwd?: string,
+	parents: string[],
+	resolveFlow: (name: string) => Taskflow | undefined,
+	cwd: string,
 ): void {
 	if (parents.length >= MAX_DYNAMIC_NESTING) return; // Runtime does not execute deeper inline defs.
 	for (const phase of def.phases) {
