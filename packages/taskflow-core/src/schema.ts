@@ -1336,7 +1336,7 @@ export function validateTaskflow(def: unknown, opts: ValidationOptions = {}): Va
 						`Phase '${p.id}': cwd selected by an argument cannot use cache.scope 'cross-run' until workspace state restoration is available.`,
 					);
 				}
-				if (p.retry && typeof p.retry.max === "number" && p.retry.max > 0) {
+				if (spec?.type === "relative-path" && p.retry && typeof p.retry.max === "number" && p.retry.max > 0) {
 					errors.push(
 						`Phase '${p.id}': cwd selected by an argument cannot use retry.max > 0 because a failed resolve-only write has an unknown filesystem outcome and must be reconciled before another attempt.`,
 					);

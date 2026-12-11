@@ -161,13 +161,20 @@ test("validateTaskflow: path-typed cwd validates, other arg types stay rejected"
 	assert.match(undeclared.errors.join("\n"), /references undeclared argument 'wt'/);
 });
 
-test("validateTaskflow: path-typed cwd keeps the retry and cross-run restrictions", () => {
-	const withRetry = validateTaskflow({
+test("validateTaskflow: retry is restricted only for relative-path cwd args", () => {
+	const withPathRetry = validateTaskflow({
 		...pathDef(),
-		phases: [{ id: "work", type: "agent", agent: "a", task: "review", cwd: "{args.wt}", retry: { max: 1 } }],
+		phases: [{ id: "work", type: "agent", agent: "a", task: "review", cwd: "{args.wt}", retry: { max: 3 }, onBlock: "retry" }],
 	});
-	assert.equal(withRetry.ok, false);
-	assert.match(withRetry.errors.join("\n"), /cannot use retry\.max > 0/i);
+	assert.equal(withPathRetry.errors.some((error) => /retry\.max > 0/i.test(error)), false, withPathRetry.errors.join("; "));
+
+	const withRelativePathRetry = validateTaskflow({
+		name: "cwd-relative-path",
+		args: { wt: { type: "relative-path", required: true } },
+		phases: [{ id: "work", type: "agent", task: "review", cwd: "{args.wt}", retry: { max: 3 }, onBlock: "retry" }],
+	});
+	assert.equal(withRelativePathRetry.ok, false);
+	assert.match(withRelativePathRetry.errors.join("\n"), /cannot use retry\.max > 0/i);
 
 	const withCrossRun = validateTaskflow({
 		...pathDef(),
