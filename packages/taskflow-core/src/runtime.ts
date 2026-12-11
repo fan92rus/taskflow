@@ -61,6 +61,7 @@ import {
 	cwdArgName,
 	directoryIdentity,
 	isPathWithin,
+	resolveAbsoluteCwdArg,
 	resolveCwdArg,
 	type CwdBridgeMode,
 	type DirectoryIdentity,
@@ -1402,14 +1403,44 @@ async function executePhaseImpl(
 	}
 	if (cwdArg !== undefined) {
 		const spec = state.def.args?.[cwdArg] as { type?: string } | undefined;
-		if (spec?.type !== "relative-path") {
+		const argType = spec?.type;
+		if (argType !== "relative-path" && argType !== "path") {
 			return stamp({
 				id: phase.id,
 				status: "failed",
-				error: `TF_CWD_ARG_INVALID: cwd argument '${cwdArg}' is not declared with type 'relative-path'`,
+				error: `TF_CWD_ARG_INVALID: cwd argument '${cwdArg}' is not declared with type 'relative-path' or 'path'`,
 				endedAt: Date.now(),
 				usage: emptyUsage(),
 			});
+		}
+		if (argType === "path") {
+			// A `path` argument is the parametric form of a literal absolute cwd:
+			// resolved at launch, fail-closed on malformed values, and deliberately
+			// outside the invocation-root capability model (the value may name an
+			// out-of-repo worktree). No resolve-only workspace binding is created.
+			const absoluteBound = resolveAbsoluteCwdArg(cwdArg, state.args[cwdArg]);
+			if (!absoluteBound.ok) {
+				return stamp({
+					id: phase.id,
+					status: "failed",
+					error: `${absoluteBound.code}: ${absoluteBound.message}`,
+					endedAt: Date.now(),
+					usage: emptyUsage(),
+				});
+			}
+			const absoluteInnerDeps: RuntimeDeps = {
+				...deps,
+				_cwdOverride: absoluteBound.value.absolutePath,
+				_cwdBoundary: absoluteBound.value.absolutePath,
+				_cacheCwdIdentity: absoluteBound.value.absolutePath,
+				_disableCache: true,
+			};
+			const absolutePs = await executeInnerWithDeclaredEffects(absoluteInnerDeps);
+			absolutePs.warnings = [
+				...(absolutePs.warnings ?? []),
+				`cwd bridge: {args.${cwdArg}} -> ${absoluteBound.value.logicalPath}; path-typed cwd is host-absolute (not constrained to the invocation root) and carries no resolve-only capability binding`,
+			];
+			return stamp(absolutePs);
 		}
 		const bridgeMode = deps.workspaceSession ? "resolve-only" : deps.cwdBridgeMode;
 		const bound = resolveCwdArg(deps.cwd, cwdArg, state.args[cwdArg], bridgeMode);

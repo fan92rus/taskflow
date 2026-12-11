@@ -11,7 +11,7 @@ import { contractShapeErrors } from "./contract.ts";
 import { scorerShapeErrors } from "./scorers.ts";
 import { Type, type Static } from "typebox";
 import { Errors as SchemaErrors } from "typebox/value";
-import { cwdArgName, hasCwdPlaceholder, normalizeRelativePath } from "./cwd-bridge.ts";
+import { cwdArgName, hasCwdPlaceholder, normalizeAbsolutePath, normalizeRelativePath } from "./cwd-bridge.ts";
 import { WORKSPACE_KEYWORDS } from "./workspace.ts";
 import { EffectDeclSchema } from "./effects/schema.ts";
 import { validateComposedEffectFlow, type ComposedEffectFlowLike } from "./effects/validate.ts";
@@ -508,7 +508,7 @@ const PhaseSchema = Type.Object(
 			}),
 		),
 		tools: Type.Optional(Type.Array(Type.String(), { description: "Restrict tools for this phase's agent" })),
-		cwd: Type.Optional(Type.String({ description: "Working directory for this phase. Accepts a literal path; a reserved keyword ('temp', 'dedicated', 'worktree'); or the exact whole placeholder {args.X} when X is declared type:'relative-path'. The 0.2.1 argument bridge requires an explicit host resolve-only opt-in." })),
+		cwd: Type.Optional(Type.String({ description: "Working directory for this phase. Accepts a literal path; a reserved keyword ('temp', 'dedicated', 'worktree'); or the exact whole placeholder {args.X} when X is declared type:'relative-path' (invocation-root-anchored; requires an explicit host resolve-only opt-in) or type:'path' (host-absolute directory resolved at launch, no opt-in needed)" })),
 		final: Type.Optional(Type.Boolean({ description: "Mark this phase's output as the workflow result" })),
 		optional: Type.Optional(
 			Type.Boolean({ description: "If true, a failure does not abort the run", default: false }),
@@ -606,6 +606,16 @@ const RelativePathArgSpecSchema = Type.Object(
 	{ additionalProperties: false },
 );
 
+const PathArgSpecSchema = Type.Object(
+	{
+		type: Type.Literal("path"),
+		default: Type.Optional(Type.String()),
+		description: Type.Optional(Type.String()),
+		required: Type.Optional(Type.Boolean()),
+	},
+	{ additionalProperties: false },
+);
+
 const NumberArgSpecSchema = Type.Object(
 	{
 		type: Type.Literal("number"),
@@ -643,6 +653,7 @@ const ArgSpecSchema = Type.Union([
 	LegacyArgSpecSchema,
 	StringArgSpecSchema,
 	RelativePathArgSpecSchema,
+	PathArgSpecSchema,
 	NumberArgSpecSchema,
 	BooleanArgSpecSchema,
 	EnumArgSpecSchema,
@@ -960,7 +971,7 @@ export interface ValidationOptions {
 }
 
 type ArgSpecRecord = Record<string, unknown> & {
-	type?: "string" | "relative-path" | "number" | "boolean" | "enum";
+	type?: "string" | "relative-path" | "path" | "number" | "boolean" | "enum";
 	default?: unknown;
 	required?: boolean;
 	minimum?: number;
@@ -972,6 +983,10 @@ function typedArgValueErrors(name: string, spec: ArgSpecRecord, value: unknown, 
 	const prefix = `Argument '${name}' ${source}`;
 	if (spec.type === "relative-path") {
 		const r = normalizeRelativePath(value);
+		return r.ok ? [] : [`${prefix} ${r.message}`];
+	}
+	if (spec.type === "path") {
+		const r = normalizeAbsolutePath(value);
 		return r.ok ? [] : [`${prefix} ${r.message}`];
 	}
 	if (spec.type === "string") {
@@ -1313,8 +1328,8 @@ export function validateTaskflow(def: unknown, opts: ValidationOptions = {}): Va
 				const spec = argSpecs[argName];
 				if (!spec) {
 					errors.push(`Phase '${p.id}': cwd references undeclared argument '${argName}'`);
-				} else if (spec.type !== "relative-path") {
-					errors.push(`Phase '${p.id}': cwd argument '${argName}' must be declared with type 'relative-path'`);
+				} else if (spec.type !== "relative-path" && spec.type !== "path") {
+					errors.push(`Phase '${p.id}': cwd argument '${argName}' must be declared with type 'relative-path' or 'path'`);
 				}
 				if (p.cache?.scope === "cross-run") {
 					errors.push(

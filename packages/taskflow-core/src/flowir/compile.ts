@@ -102,7 +102,7 @@ function sidecarForPhase(phase: Phase): Record<string, unknown> {
 	return out;
 }
 
-function payloadForPhase(phase: Phase): Record<string, unknown> | undefined {
+function payloadForPhase(phase: Phase, cwdArgType?: string): Record<string, unknown> | undefined {
 	const sidecar = sidecarForPhase(phase);
 	for (const key of NODE_FIELD_KEYS) delete sidecar[key];
 	const argName = cwdArgName(phase.cwd);
@@ -111,7 +111,7 @@ function payloadForPhase(phase: Phase): Record<string, unknown> | undefined {
 		// placeholder remains in meta.sidecar for lossless decompilation.
 		delete sidecar.cwd;
 		sidecar.cwdUse = {
-			kind: "invocation-relative-arg",
+			kind: cwdArgType === "path" ? "host-absolute-arg" : "invocation-relative-arg",
 			arg: argName,
 			access: "read-write",
 			intent: "existing-directory",
@@ -255,7 +255,11 @@ export function compileTaskflowToFlowIR(def: Taskflow, opts: CompileTaskflowToFl
 				node.effects = effectsRaw as EffectDecl[];
 			}
 		}
-		const payload = payloadForPhase(phase);
+		const cwdArgNameForPhase = cwdArgName(phase.cwd);
+		const cwdArgSpec = cwdArgNameForPhase === undefined
+			? undefined
+			: (def.args?.[cwdArgNameForPhase] as { type?: unknown } | undefined);
+		const payload = payloadForPhase(phase, typeof cwdArgSpec?.type === "string" ? cwdArgSpec.type : undefined);
 		if (payload) node.payload = payload;
 
 		for (const from of inject) {
